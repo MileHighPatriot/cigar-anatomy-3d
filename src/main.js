@@ -1,201 +1,233 @@
 import * as THREE from 'three';
-import { VITOLAS, HEADS, WRAPPERS, BINDERS, COUNTRIES, TOP50, PRIMINGS, PARTS, STAGES, CUTS, THIRDS, SMOKE_FACTS } from './data.js';
-import { Cigar, makeProfile } from './cigar.js';
-import { buildPlant } from './plant.js';
-import { Smoke } from './smoke.js';
-import { studioEnvironment, leafTextures } from './textures.js';
+import { VITOLAS, HEADS, WRAPPERS, BINDERS, COUNTRIES, TOP50, PRIMINGS, PARTS, CUTS, THIRDS, SMOKE_FACTS } from './data.js';
+import { Cigar, makeProfile, WALL } from './cigar.js';
+import { Field } from './field.js';
+import { Bench, TRAY } from './set.js';
+import { Fluid } from './fluid.js';
+import { Post } from './post.js';
+import { setBaker, pass } from './gpu.js';
+import { roomLight, gobo, leafTextures } from './textures.js';
 
-const $ = s => document.querySelector(s);
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
-const lerp = (a, b, t) => a + (b - a) * t;
-const smooth = t => { t = clamp(t); return t * t * (3 - 2 * t); };
-const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, x) => { x = clamp((x - a) / (b - a)); return x * x * (3 - 2 * x); };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const Q = new URLSearchParams(location.search), DEBUG = Q.has('debug'), STILL = Q.has('still');
 const fmtIn = n => { const w = Math.floor(n + 1e-6), i = Math.round((n - w) * 8), fr = ['', '⅛', '¼', '⅜', '½', '⅝', '¾', '⅞'][i % 8]; return i === 8 ? String(w + 1) : (w || !fr ? w : '') + fr; };
+const PR = id => PRIMINGS.find(p => p.id === id);
 
-const CHAPTERS = [
-  {id:'leaf', name:'Leaf'}, {id:'blend', name:'Blend'}, {id:'anatomy', name:'Anatomy'}, {id:'smoke', name:'Smoke'}, {id:'lineup', name:'Line-up'}
-];
-
-/* ---------- state ---------- */
-const KEY = 'cigar-anatomy.v2';
-const S = {chapter:'anatomy', vitola:'robusto', L:5, rg:50, head:'round', wrapper:'habano', binder:'nicaragua', blend:{volado:1, seco:3, viso:2, ligero:1}, country:'Nicaragua', labels:true, cut:'straight', tab:'size'};
-try{ const saved = JSON.parse(localStorage.getItem(KEY) || '{}'); Object.assign(S, saved, {blend:Object.assign({}, S.blend, saved.blend)}); }catch(e){}
-if (!CHAPTERS.some(c => c.id === S.chapter)) S.chapter = 'anatomy';
+/* ---------- the cigar you are making ---------- */
+const KEY = 'cigar-anatomy.v3';
+const S = {vitola:'robusto', L:5, rg:50, head:'round', wrapper:'habano', binder:'nicaragua', blend:{volado:1, seco:3, viso:2, ligero:1}, country:'Nicaragua', cut:'straight', tab:'wrapper'};
+try{ const o = JSON.parse(localStorage.getItem(KEY) || '{}'); Object.assign(S, o, {blend:{...S.blend, ...o.blend}}); }catch(e){}
 const save = () => { try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} };
-const wrapper = () => WRAPPERS.find(w => w.id === S.wrapper) || WRAPPERS[6];
-const binder = () => BINDERS.find(b => b.id === S.binder) || BINDERS[1];
-const vitola = () => VITOLAS.find(v => v.id === S.vitola);
-const sizeName = () => vitola()?.name || 'Custom';
-const leafCount = () => PRIMINGS.reduce((n, p) => n + (S.blend[p.id] || 0), 0);
-const smokeMins = () => vitola()?.mins || Math.round(S.L * S.rg * .21);
+const wrapper = () => WRAPPERS.find(w => w.id === S.wrapper) || WRAPPERS[6], binder = () => BINDERS.find(b => b.id === S.binder) || BINDERS[1], vitola = () => VITOLAS.find(v => v.id === S.vitola);
+const sizeName = () => vitola()?.name || 'Custom', leafCount = () => PRIMINGS.reduce((n, p) => n + (S.blend[p.id] || 0), 0), smokeMins = () => vitola()?.mins || Math.round(S.L * S.rg * .21);
 
-let explode = 0, tween = null, sliceOn = false, sliceX = 2, selPart = null, selPriming = null;
-const burn = {lit:false, ignite:0, x:0, ashFrom:0, boost:0, heat:0, playing:false};
+/* ---------- the story: one day, from the field to the ashtray ----------
+   Each beat holds a camera, a light and a moment in the build. t: target,
+   hw/hh: half the width and height to fit, az/el: where the camera stands. */
+const text = (h, ...p) => `<h2>${h}</h2>${p.map(x => `<p>${x}</p>`).join('')}`;
+const BEATS = [
+  {id:'top', nav:null, set:'bench', side:'c', cls:'hero', t:[.1, .35, 0], hw:3.2, hh:1.9, az:-.50, el:.26, fov:20, ap:26, B:4,
+    html:`<h1>Cigar<br>Anatomy</h1><p>Follow one through a day, from a leaf in the field to the last third. Scroll to start.</p>`},
+  {id:'leaf', nav:'Leaf', set:'field', side:'l', cut:1, t:[0, 3.7, 0], hw:4.2, hh:4.6, az:.30, el:.04, fov:30, ap:16, zone:-1,
+    html:text('It starts in the field', 'Leaf position on the plant changes strength: leaves higher on the plant get more sun and are stronger.', 'Each position is picked, or primed, separately, from the bottom up.')},
+  ...['volado', 'seco', 'viso', 'ligero'].map((id, i) => ({id, set:'field', side:'l', t:[0, [1.1, 2.7, 4.3, 5.6][i], 0], hw:[2.9, 2.8, 2.4, 2.0][i], hh:[1.9, 2.0, 1.75, 1.6][i], az:.30 + (i + 1) * .30, el:[.16, .12, .1, .03][i], fov:28, ap:26, zone:i,
+    html:text(PR(id).name, `${PR(id).where}. ${PR(id).text}`)})),
+  {id:'roll', nav:'Roll', set:'bench', side:'l', cut:1, t:[.35, 0, -.35], hw:4.3, hh:4.6, az:0, el:1.12, fov:24, ap:7, B:0,
+    html:text('Everything in it', 'Filler, binder, wrapper, a cap and a band.', 'Keep scrolling and the leaves roll themselves.')},
+  {id:'bunch', set:'bench', side:'l', t:[0, .1, -.1], hw:3.2, hh:1.7, az:-.42, el:.52, fov:22, ap:20, B:1,
+    html:text('The bunch', PARTS.filler.text[0], PARTS.filler.text[1])},
+  {id:'binder', set:'bench', side:'l', t:[0, .1, -.1], hw:3.3, hh:1.7, az:-.22, el:.58, fov:22, ap:20, B:2,
+    html:text('The binder', PARTS.binder.text[0], PARTS.binder.text[1])},
+  {id:'wrapper', set:'bench', side:'l', t:[0, .1, 0], hw:3.1, hh:1.6, az:.12, el:.48, fov:22, ap:20, B:3,
+    html:text('The wrapper', PARTS.wrapper.text[0], 'It is wound on in a spiral from foot to head, as one long strip.')},
+  {id:'finish', set:'bench', side:'l', t:[1.0, .2, 0], hw:2.2, hh:1.35, az:.50, el:.40, fov:20, ap:26, B:4,
+    html:text('Cap and band', PARTS.cap.text[0], PARTS.band.text[0])},
+  {id:'inside', nav:'Inside', set:'bench', side:'r', cls:'hold', t:[-1.0, .1, .1], hw:1.65, hh:1.1, az:-1.02, el:.30, fov:18, ap:28, B:4, slice:1,
+    html:text('Cut through the middle', 'The dark outer ring is the wrapper, the ring inside it is the binder, and the folds in the middle are the filler leaves.') +
+      `<div class="slide"><label for="sliceR">Where to cut <output id="sliceO"></output></label><input type="range" id="sliceR" min="0" max="1000" value="380"></div>`},
+  {id:'sizes', nav:'Sizes', set:'sizes', side:'t', cls:'hold', cut:1, t:[0, 0, .15], hw:7.4, hh:4.0, az:0, el:1.36, fov:22, ap:3,
+    html:text('Twelve sizes', 'More length means more time; more ring gauge means cooler, milder-feeling smoke. All twelve are to scale. Pick one to roll it.') + '<p id="sizeNote"></p>'},
+  {id:'yours', nav:'Yours', set:'bench', side:'y', cls:'hold', cut:1, t:[0, .25, 0], hw:3.1, hh:1.7, az:-.34, el:.42, fov:21, ap:20, B:4,
+    html:`<div class="ticket" id="ticket"></div>`},
+  {id:'cut', nav:'Smoke', set:'bench', side:'l', night:.86, cutOn:1, t:[1.9, .25, .12], hw:1.5, hh:1.05, az:.82, el:.34, fov:18, ap:26, B:4,
+    html:`<h2>First, the cut</h2><p>${PARTS.cap.text[1]}</p><div class="cuts" id="cuts"></div><p class="soft" id="cutTip"></p>`},
+  {id:'smoke', set:'bench', side:'l', cls:'hold', night:1, tray:1, cutOn:1, t:[-.9, 1.35, 0], hw:3.25, hh:2.1, az:-.42, el:.15, fov:22, ap:26, B:4,
+    html:`<div id="smokeUI"></div>`}
+];
+const N = BEATS.length, idx = id => BEATS.findIndex(b => b.id === id);
+$('#story').innerHTML = BEATS.map((b, i) => `<section class="beat ${b.cls || ''} ${b.night ? 'night' : ''}" data-beat="${b.id}" data-side="${b.side}" data-i="${i}"><div class="copy">${b.html}</div></section>`).join('');
+$('#chapters').innerHTML = BEATS.filter(b => b.nav).map(b => `<button type="button" data-goto="${b.id}">${b.nav}</button>`).join('');
 
 /* ---------- renderer ---------- */
 const canvas = $('#c'), stage = $('#stage');
 let renderer;
-try{ renderer = new THREE.WebGLRenderer({canvas, antialias:true, alpha:true, powerPreference:'high-performance'}); }
+try{ renderer = new THREE.WebGLRenderer({canvas, antialias:false, alpha:false, powerPreference:'high-performance', preserveDrawingBuffer:STILL}); }
 catch(e){ const l = $('#loading'); l.classList.add('failed'); l.textContent = 'This browser could not start WebGL, so the cigar cannot be drawn. Try another browser or turn on hardware acceleration.'; throw e; }
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.05;
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.VSMShadowMap;
-const scene = new THREE.Scene();
-scene.environment = studioEnvironment(renderer); scene.environmentIntensity = .85;
-const camera = new THREE.PerspectiveCamera(24, 1, .1, 300);
-const key = new THREE.DirectionalLight(0xfff1df, 2.1);
-key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.radius = 14; key.shadow.blurSamples = 20; key.shadow.bias = -.0006;
-Object.assign(key.shadow.camera, {left:-11, right:11, top:11, bottom:-11, near:.5, far:50});
-scene.add(key, key.target);
-const rim = new THREE.DirectionalLight(0xffcf9a, 1.1); rim.position.set(4, 3, -9); scene.add(rim);
-const emberLight = new THREE.PointLight(0xff5a1a, 0, 6, 1.6); scene.add(emberLight);
-const ground = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), new THREE.ShadowMaterial({opacity:.5}));
-ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+renderer.toneMapping = THREE.NoToneMapping; renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+setBaker(renderer, STILL && !Q.has('fine') ? .5 : 1);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(24, 1, .3, 170), post = new Post(renderer), fluid = new Fluid(renderer);
+const dayEnv = roomLight(renderer, false), nightEnv = roomLight(renderer, true);
+scene.fog = new THREE.Fog(0xffffff, 20, 60);
+const sky = new THREE.Mesh(new THREE.SphereGeometry(120, 48, 24), new THREE.ShaderMaterial({side:THREE.BackSide, depthWrite:false, uniforms:{lo:{value:new THREE.Color()}, hi:{value:new THREE.Color()}, sd:{value:new THREE.Vector3(0, .2, -1).normalize()}, sc:{value:new THREE.Color()}},
+  vertexShader:'varying vec3 v; void main(){ v = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader:'varying vec3 v; uniform vec3 lo, hi, sd, sc; void main(){ vec3 n = normalize(v); float s = max(dot(n, sd), 0.); gl_FragColor = vec4(mix(lo, hi, smoothstep(.0, .42, n.y)) + sc * (pow(s, 7.) * .30 + pow(s, 60.) * .7 + pow(s, 900.) * 5.), 1.); }'}));
+sky.renderOrder = -5; sky.frustumCulled = false; scene.add(sky);
 
-const root = new THREE.Group(); scene.add(root);
-const holder = new THREE.Group(), lineup = new THREE.Group(); root.add(holder, lineup);
-const plant = buildPlant(); plant.group.scale.setScalar(1.05); root.add(plant.group);
-const smoke = new Smoke(); scene.add(smoke.points);
-let cigar = null, lineCigars = [];
-const ashBits = [];
+const key = new THREE.SpotLight(0xffffff, 0, 0, .30, .25, 0); key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -.0004; key.shadow.normalBias = .012; key.shadow.radius = 3; key.shadow.camera.near = 4; key.shadow.camera.far = 60; scene.add(key, key.target);
+const dawn = new THREE.DirectionalLight(0xffffff, 0); dawn.castShadow = true; dawn.shadow.mapSize.set(2048, 2048); dawn.shadow.bias = -.0008; dawn.shadow.normalBias = .02; dawn.shadow.radius = 3; Object.assign(dawn.shadow.camera, {left:-6, right:6, top:8, bottom:-4, near:1, far:60}); scene.add(dawn, dawn.target);
+const rim = new THREE.DirectionalLight(0x9db8d8, 0); rim.position.set(-6, 5, -9); scene.add(rim);
+const ember = new THREE.PointLight(0xff5a1a, 0, 7, 1.7); scene.add(ember);
 
-const Q = (x, y, z) => new THREE.Quaternion().setFromEuler(new THREE.Euler(x, y, z, 'YXZ'));
-const HOMES = {anatomy:Q(.3, .52, .04), apart:Q(.03, .1, 0), slice:Q(.2, 1.0, .02), blend:Q(.24, .38, .03), smoke:Q(.2, .62, -.05), smokeHead:Q(.16, -.82, .04), lineup:Q(0, -.22, 0), leaf:Q(0, -.5, 0)};
-const homeKey = () => S.chapter === 'anatomy' ? (sliceOn ? 'slice' : explode > .3 ? 'apart' : 'anatomy') : S.chapter === 'smoke' && !burn.lit ? 'smokeHead' : S.chapter;
-let qTarget = HOMES[homeKey()].clone(), grabbed = false, zoom = 1, dist = 30, lastHome = homeKey();
-root.quaternion.copy(qTarget);
-const upright = () => S.chapter === 'lineup' || S.chapter === 'leaf';
+const field = new Field(), bench = new Bench(), holder = new THREE.Group(), lineup = new THREE.Group();
+scene.add(field.group, bench.group, holder, lineup);
+bench.chaveta.position.set(4.6, 0, -2.6); bench.chaveta.rotation.y = -.7;
+const flame = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial({transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, uniforms:{t:{value:0}, k:{value:0}}, vertexShader:'varying vec2 u; void main(){ u = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+  fragmentShader:`varying vec2 u; uniform float t, k; void main(){ vec2 p = vec2((u.x - .5) * 2., u.y); p.x += sin(p.y * 7. - t * 11.) * .07 * p.y + sin(p.y * 3. - t * 5.) * .06 * p.y; float w = .34 * pow(max(p.y, 0.), .45) * pow(max(1. - p.y, 0.), .85) * 1.7 + 1e-3; float d = abs(p.x) / w;
+    float body = smoothstep(1., .35, d), core = smoothstep(.75, .1, d) * smoothstep(.0, .5, p.y) * smoothstep(1., .5, p.y); vec3 c = vec3(1., .34, .05) * body * .9 + vec3(1., .72, .30) * core * 2.6 + vec3(.1, .22, 1.) * smoothstep(.28, .02, p.y) * body * .6; gl_FragColor = vec4(c * k * 1.6, 1.); }`}));
+flame.visible = false; scene.add(flame);
 
 /* ---------- build ---------- */
-function params(v){
-  return {L:v ? v.len : S.L, rg:v ? v.rg : S.rg, head:v ? v.head : S.head, wrapper:wrapper(), binderHex:binder().hex, blend:S.blend, name:v ? v.name : sizeName(), country:S.country};
-}
+let cigar = null, lineCigars = [], lineKey = '';
+const params = v => ({L:v ? v.len : S.L, rg:v ? v.rg : S.rg, head:v ? v.head : S.head, wrapper:wrapper(), binderHex:binder().hex, blend:S.blend, name:v ? v.name : sizeName(), country:S.country});
 function rebuild(){
   if (cigar){ holder.remove(cigar.group); cigar.dispose(); }
-  cigar = new Cigar(params());
-  cigar.group.position.x = -S.L / 2; holder.add(cigar.group);
-  applyChapterToCigar(); updateNow();
+  cigar = new Cigar(params()); cigar.group.position.x = -S.L / 2; holder.add(cigar.group); cigar.setCut('none'); lastCut = '';
 }
+const ORDER = [...VITOLAS].sort((a, b) => a.len - b.len || a.rg - b.rg), GAP = 1.2;
 function rebuildLineup(){
-  lineCigars.forEach(c => { lineup.remove(c.group); c.dispose(); }); lineCigars = [];
-  const order = [...VITOLAS].sort((a, b) => a.len - b.len || a.rg - b.rg), gap = 1.12;
-  order.forEach((v, i) => {
-    const c = new Cigar(params(v), {lite:true});
-    c.group.rotation.z = Math.PI / 2; c.group.position.set((i - (order.length - 1) / 2) * gap, 0, 0);
-    c.group.traverse(o => { o.userData.vitola = v.id; }); c.vitola = v;
-    lineup.add(c.group); lineCigars.push(c);
-  });
+  const k = [S.wrapper, S.binder, S.country, JSON.stringify(S.blend)].join(); if (k === lineKey) return; lineKey = k;
+  lineCigars.forEach(c => { lineup.remove(c.group); c.dispose(); });
+  lineCigars = ORDER.map((v, i) => { const c = new Cigar({...params(v), section:cigar.sectionTex}, {lite:true}); c.vitola = v; c.group.rotation.set(0, Math.PI / 2, 0); c.group.position.set((i - (ORDER.length - 1) / 2) * GAP, c.P.R + WALL, 3.3); lineup.add(c.group); return c; });
 }
 let queued = false;
-function queueRebuild(){ if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; rebuild(); if (S.chapter === 'lineup') rebuildLineup(); else lineupStale = true; }); }
-let lineupStale = true;
+function queueRebuild(){ if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; lineKey = ''; rebuild(); if (STILL) still(); }); }
 
-function applyChapterToCigar(){
-  if (!cigar) return;
-  const ch = S.chapter;
-  cigar.setBurn(null); cigar.setCut(ch === 'smoke' ? S.cut : 'none');
-  cigar.setExplode(ch === 'anatomy' ? explode : 0);
-  cigar.setSlice(ch === 'anatomy' && sliceOn ? sliceX : null);
-  if (ch === 'smoke' && burn.lit) cigar.setBurn(burn.x, burn.ashFrom, .4, 0);
+/* ---------- scroll to beat ---------- */
+let goal = 0, beat = 0, spots = [];
+function measure(){ const vh = innerHeight; spots = $$('.beat').map(e => ({a:e.offsetTop, b:e.offsetTop + e.offsetHeight - vh})); }
+function readScroll(){
+  const y = scrollY; let i = 0; while (i < N - 1 && y >= spots[i + 1].a) i++;
+  const s = spots[i]; goal = i === N - 1 || y <= s.b ? i : i + clamp((y - s.b) / (spots[i + 1].a - s.b));
 }
-function burnMax(){ return cigar.P.bandX - .31 - .3; }
+function goto(id){ const i = idx(id), far = Math.abs(i - goal) > 1.5; scrollTo({top:spots[i].a + 2, behavior:far || reduced ? 'auto' : 'smooth'}); if (far){ readScroll(); jump = 1; } }
+let jump = 0; // a quick veil when the nav skips ahead
 
-/* ---------- chapters ---------- */
-function setChapter(id){
-  if (S.chapter === 'smoke' && id !== 'smoke'){ Object.assign(burn, {lit:false, ignite:0, x:0, ashFrom:0, boost:0, heat:0, playing:false}); smoke.clear(); }
-  S.chapter = id; save(); selPart = selPriming = null; tween = null;
-  ashBits.splice(0).forEach(b => { scene.remove(b.m); b.m.material.dispose(); });
-  if (id !== 'anatomy'){ sliceOn = false; }
-  if (id === 'lineup' && lineupStale){ rebuildLineup(); lineupStale = false; }
-  holder.visible = id === 'blend' || id === 'anatomy' || id === 'smoke'; lineup.visible = id === 'lineup'; plant.group.visible = id === 'leaf';
-  plant.highlight(null);
-  applyChapterToCigar(); goHome(); zoom = 1;
-  renderChapters(); renderTools(); renderDock(); renderPanel(); notice('');
-  $('#panel').scrollTop = 0;
+/* ---------- camera and light for a beat ---------- */
+const C = hex => new THREE.Color(hex), mixC = (a, b, t) => a.clone().lerp(b, t), narrow = () => innerWidth <= 820;
+const LIGHT = {
+  field:{fog:C('#d6cda0').multiplyScalar(.86), near:.72, far:34, lo:C('#dccf9f'), hi:C('#7f9ba0'), sun:C('#ffcf8a'), env:.5, exp:1.05, key:0, dawn:6},
+  bench:{fog:C('#8d988a').multiplyScalar(.42), near:1.25, far:26, lo:C('#8d988a').multiplyScalar(.42), hi:C('#aeb3a0').multiplyScalar(.6), sun:C('#ffe2b4'), env:.62, exp:1.2, key:8.2, dawn:0},
+  dusk:{fog:C('#1a2229').multiplyScalar(.5), near:1.3, far:36, lo:C('#131a21').multiplyScalar(.35), hi:C('#0a0e14').multiplyScalar(.3), sun:C('#ffc186'), env:.42, exp:1.15, key:4.6, dawn:0}
+};
+const region = b => narrow() ? (b.side === 't' ? {w:1, h:.66, x:.5, y:.60} : b.side === 'y' ? {w:.96, h:.36, x:.5, y:.27} : b.side === 'c' ? {w:1, h:.5, x:.5, y:.56} : {w:.96, h:.48, x:.5, y:.32})
+  : {l:{w:.60, h:.86, x:.675, y:.51}, r:{w:.60, h:.86, x:.325, y:.51}, y:{w:.58, h:.86, x:.31, y:.52}, t:{w:.97, h:.70, x:.5, y:.62}, c:{w:.86, h:.8, x:.57, y:.52}}[b.side];
+function shot(b){
+  const r = region(b), asp = innerWidth / innerHeight, tan = Math.tan(b.fov * Math.PI / 360), grow = b.set === 'bench' ? S.L / 5 : 1, small = b.id === 'cut' || b.id === 'inside' || b.id === 'smoke' ? 1 : grow;
+  let t = b.t.slice(); if (b.id === 'cut') t[0] = S.L / 2 - .55; if (b.id === 'inside') t[0] = -S.L / 2 + sliceX() * .80; if (b.id === 'finish') t[0] = S.L / 2 - 1.5; if (b.id === 'smoke') t[0] = -S.L / 2 + 1.75;
+  return {t, d:Math.max(b.hh * (b.B < 4 ? 1 : 1) / (tan * r.h), b.hw * small / (tan * asp * r.w)), az:b.az, el:b.el, fov:b.fov, x:r.x, y:r.y, ap:b.ap};
 }
-function goHome(){ qTarget = HOMES[homeKey()].clone(); grabbed = false; lastHome = homeKey(); }
-function renderChapters(){
-  $('#chapters').innerHTML = CHAPTERS.map(c => `<button type="button" data-chapter="${c.id}" aria-current="${c.id === S.chapter}">${c.name}</button>`).join('');
-}
-function updateNow(){ $('#now').textContent = `${sizeName()}, ${fmtIn(S.L)} × ${S.rg}, ${wrapper().name} wrapper, rolled in ${S.country}`; }
-function renderTools(){
-  const t = [];
-  if (S.chapter === 'anatomy') t.push(`<button class="tool" type="button" data-act="slice" aria-pressed="${sliceOn}">Slice it open</button>`);
-  t.push(`<button class="tool" type="button" data-act="labels" aria-pressed="${S.labels}">Labels</button>`, `<button class="tool" type="button" data-act="reset">Reset view</button>`);
-  $('#tools').innerHTML = t.join('');
-}
-let noticeT;
-function notice(msg, ms = 4200){ const n = $('#notice'); clearTimeout(noticeT); n.hidden = !msg; n.textContent = msg; if (msg) noticeT = setTimeout(() => { n.hidden = true; }, ms); }
+const mixShot = (a, b, t) => ({t:a.t.map((v, i) => lerp(v, b.t[i], t)), d:Math.exp(lerp(Math.log(a.d), Math.log(b.d), t)), az:lerp(a.az, b.az, t), el:lerp(a.el, b.el, t), fov:lerp(a.fov, b.fov, t), x:lerp(a.x, b.x, t), y:lerp(a.y, b.y, t), ap:lerp(a.ap, b.ap, t)});
+let sliceK = .38; const sliceX = () => lerp(.3, cigar.P.bandX - .75, sliceK);
+const orbit = {az:0, el:0, vaz:0, vel:0};
+let lastCut = '', cutOff = 1, cutAt = 0, cam = null, zone = [1, 1, 1, 1], night = 0;
+const focusV = new THREE.Vector3(), eye = new THREE.Vector3(), V = new THREE.Vector3();
 
-/* ---------- dock ---------- */
-const PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>', BACK = '<svg viewBox="0 0 24 24"><path d="M17 4v16L4 12z"/></svg>', PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>';
-function renderDock(){
-  const d = $('#dock'), ch = S.chapter;
-  d.hidden = !(ch === 'anatomy' || ch === 'smoke');
-  if (ch === 'anatomy' && sliceOn){
-    d.innerHTML = `<div class="dock-row"><div class="dock-main"><div class="dock-head"><b>Cross-section</b><span id="dockHint"></span></div>
-      <input type="range" id="sliceRange" min="${.25}" max="${(S.L - .35).toFixed(2)}" step=".01" value="${sliceX}" aria-label="Where to slice, in inches from the foot"></div></div>`;
-  } else if (ch === 'anatomy'){
-    d.innerHTML = `<div class="dock-row"><button class="round" type="button" data-act="play" id="playBtn" aria-label="Take the cigar apart">${PLAY}</button>
-      <div class="dock-main"><div class="dock-head"><b id="dockName"></b><span id="dockHint"></span></div>
-      <input type="range" id="explodeRange" min="0" max="1000" value="${Math.round(explode * 1000)}" aria-label="Take the cigar apart">
-      <div class="ticks">${STAGES.map((s, i) => `<button type="button" data-stage="${i}">${['Whole', 'Band and cap', 'Wrapper', 'Binder', 'Filler'][i]}</button>`).join('')}</div></div></div>`;
-  } else if (ch === 'smoke'){
-    d.innerHTML = `<div class="dock-row"><button class="round fire" type="button" data-act="light" id="lightBtn" aria-label="Light the cigar">${PLAY}</button>
-      <div class="dock-main"><div class="dock-head"><b id="dockName"></b><span id="dockHint"></span></div>
-      <input type="range" id="burnRange" min="0" max="1000" value="0" aria-label="How far the cigar has burned" disabled>
-      <div class="thirds">${THIRDS.map(t => `<span>${t.name}</span>`).join('')}</div></div></div>
-      <div class="dock-acts"><button class="btn primary" type="button" data-act="puff" id="puffBtn" disabled>Take a puff</button><button class="btn" type="button" data-act="tap" id="tapBtn" disabled>Tap the ash</button>
-      <button class="btn" type="button" data-act="relight" id="againBtn" hidden>Start a fresh one</button>
-      <div class="pace" id="pace"><span id="paceText">Pace</span><i></i></div></div>`;
+function direct(b, time){
+  const i = Math.min(N - 1, Math.floor(b)), f = b - i, A = BEATS[i], D = BEATS[Math.min(N - 1, i + 1)], isCut = !!D.cut && f > 0, e = f * f * (3 - 2 * f);
+  const cur = isCut ? (f < .5 ? A : D) : f < .5 ? A : D, set = cur.set, other = isCut ? cur : D;
+  // camera: glide between beats, or drift through a veil where the place changes
+  if (isCut){ const s = shot(cur), k = f < .5 ? f : f - 1; s.d *= 1 - k * .28; s.az += k * .22; cam = s; } else cam = mixShot(shot(A), shot(D), e);
+  const veil = isCut ? 1 - Math.pow(Math.abs(f - .5) * 2, 2.2) : 0;
+  night = isCut ? cur.night || 0 : lerp(A.night || 0, D.night || 0, e);
+  const isField = set === 'field', B = isCut ? cur.B ?? 4 : lerp(A.B ?? 4, D.B ?? 4, f);
+  field.group.visible = isField; bench.group.visible = !isField; holder.visible = set === 'bench'; lineup.visible = set === 'sizes';
+  bench.chaveta.visible = night < .5 && set === 'bench';
+  bench.bokeh.visible = night > .5; if (bench.bokeh.visible) bench.bokeh.children.forEach((l, k) => l.scale.setScalar(smooth(.5, 1, night) * (1 + .04 * Math.sin(time * 1.3 + k))));
+
+  // light
+  const l0 = isField ? LIGHT.field : LIGHT.bench, n = isField ? 0 : night, L = k => typeof l0[k] === 'number' ? lerp(l0[k], LIGHT.dusk[k], n) : mixC(l0[k], LIGHT.dusk[k], n);
+  scene.fog.color.copy(L('fog')); scene.fog.near = L('near') * cam.d; scene.fog.far = cam.d + L('far'); const su = sky.material.uniforms; su.lo.value.copy(L('lo')); su.hi.value.copy(L('hi')); su.sc.value.set(isField ? '#ffd9a0' : '#000');
+  const late = n > .45; scene.environment = late ? nightEnv : dayEnv; scene.environmentIntensity = late ? LIGHT.dusk.env * smooth(.45, .85, n) + .05 : lerp(l0.env, .05, smooth(0, .45, n));
+  if (isField){ const a = -2.45 + b * .06; dawn.position.set(Math.sin(a) * 24, 8.5, Math.cos(a) * 24 - 2); dawn.target.position.set(0, 2, 0); su.sd.value.copy(dawn.position).normalize(); }
+  dawn.color.copy(LIGHT.field.sun); dawn.intensity = isField ? LIGHT.field.dawn : 0; dawn.shadow.autoUpdate = isField;
+  key.shadow.autoUpdate = !isField;
+  if (!late){ // the sun, through the shutters, moving across the bench
+    const day = clamp((b - 6) / 7, -.6, 1), top = set === 'sizes'; key.map = gobo('shutters'); key.angle = top ? .30 : .235; key.penumbra = .1;
+    key.position.set(-13 + day * 3, 17 - day * 4, -17 - day * 2).multiplyScalar(1.15); key.target.position.set(top ? .5 : .3 + Math.sin(time * .11) * .06, 0, top ? 0 : -.4);
+    key.color.copy(LIGHT.bench.sun).lerp(C('#ff9a4e'), smooth(0, .4, n)); key.intensity = isField ? 0 : LIGHT.bench.key * (1 - smooth(.05, .42, n)) * (top ? .95 : 1);
+  } else { key.map = gobo('lamp'); key.angle = .52; key.position.set(-5.2, 10, .8); key.target.position.set(-.8, 0, .2); key.color.copy(LIGHT.dusk.sun); key.intensity = LIGHT.dusk.key * smooth(.48, .9, n); }
+  rim.intensity = late ? .3 * smooth(.5, 1, n) : 0;
+
+  // field
+  const zt = isField ? (A.zone >= 0 || D.zone >= 0) && !isCut ? [0, 1, 2, 3].map(k => lerp(A.zone < 0 || A.zone == null ? 1 : +(A.zone === k), D.zone < 0 || D.zone == null ? 1 : +(D.zone === k), e)) : cur.zone >= 0 ? [0, 1, 2, 3].map(k => +(k === cur.zone)) : [1, 1, 1, 1] : [1, 1, 1, 1];
+  field.u.uZone.value.set(...zt); field.u.uTime.value = reduced ? 0 : time; field.u.uSunC.value.copy(dawn.color).multiplyScalar(isField ? 4.4 : 0);
+
+  // cigar
+  if (cigar && holder.visible){
+    const P = cigar.P, tray = isCut ? cur.tray || 0 : lerp(A.tray || 0, D.tray || 0, f), up = smooth(0, .45, tray), dn = smooth(.55, 1, tray), rest = P.R + WALL + .004, on = TRAY.h - TRAY.notch + P.R + .03;
+    const cutK = isCut ? cur.cutOn ? 1 : 0 : lerp(A.cutOn || 0, D.cutOn || 0, f), sl = isCut ? cur.slice || 0 : lerp(A.slice || 0, D.slice || 0, f);
+    cigar.setBuild(B);
+    const lit = burn.lit && tray > .98;
+    if (lit) cigar.setBurn(burn.x, burn.ashFrom, burn.glow, time); else cigar.setBurn(null);
+    cigar.setSlice(sl > .02 ? sliceX() : null, smooth(.1, 1, sl) * 1.0);
+    const type = cutK > .97 ? S.cut : 'none'; if (type !== lastCut){ if (lastCut !== '' ) cutAt = time; lastCut = type; }
+    cutOff = STILL ? 1 : clamp((time - cutAt) / .8); cigar.setCut(type, cutOff); if (cigar.offCap && tray > .02) cigar.offCap.g.visible = false;
+    holder.position.y = lerp(rest, on, dn) + 1.1 * up * (1 - dn); holder.rotation.z = lerp(0, .0, dn) + .10 * up * (1 - dn);
+    bench.tray.visible = tray > .01; bench.tray.position.set(-S.L / 2 - .62, 0, lerp(-9, 0, smooth(.12, .6, tray)));
+    holder.updateMatrixWorld(true);
+    const u = bench.u, a0 = B > .98 ? Math.max(sl > .02 ? sliceX() : 0, lit ? burn.ashFrom : 0) : 0; u.uA.value.set(a0, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uB.value.set(S.L, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uR.value = P.R; u.uAO.value = smooth(.3, 1, B) * (1 - smooth(1.0, 1.15, B) * (1 - smooth(2.9, 3, B)) * .0);
+    u.uTray.value.set(bench.tray.position.x, bench.tray.position.z, TRAY.r, bench.tray.visible ? 1 : 0);
+  } else { bench.tray.visible = false; bench.u.uAO.value = 0; bench.u.uTray.value.w = 0; }
+
+  // place the camera
+  const w = innerWidth, h = stage.clientHeight, el = clamp(cam.el + orbit.el, .035, 1.5), az = cam.az + orbit.az;
+  focusV.set(...cam.t); eye.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(cam.d).add(focusV);
+  camera.fov = cam.fov; camera.aspect = w / h; camera.position.copy(eye); camera.lookAt(focusV); camera.setViewOffset(w, h, (.5 - cam.x) * w, (.5 - cam.y) * h, w, h); camera.updateMatrixWorld(); sky.position.copy(eye);
+  field.u.uSunV.value.copy(dawn.position).sub(dawn.target.position).normalize().transformDirection(camera.matrixWorldInverse);
+  const f1 = post.final.uniforms; f1.toneMappingExposure.value = L('exp'); f1.uVeil.value = Math.max(veil, jump); f1.uVeilC.value.copy(n > .5 ? C('#0b0d10') : C('#a9b09a').multiplyScalar(.62)); f1.uBloom.value = isField ? .16 : lerp(.10, .20, n); f1.uSat.value = lerp(1.22, 1.04, n); f1.uVig.value = lerp(.30, .70, n);
+  return {i, f, cur, near:Math.round(b)};
+}
+
+/* ---------- names on things ---------- */
+const labelsEl = $('#labels'), leaders = $('#leaders'), live = new Map(), NS = 'http://www.w3.org/2000/svg', V2 = new THREE.Vector3();
+function label(id, html, world, dx, dy, o = {}){
+  let L = live.get(id);
+  if (!L){ const el = document.createElement(o.vitola ? 'button' : 'div'); if (o.vitola){ el.type = 'button'; el.dataset.vitola = o.vitola; } labelsEl.append(el); const line = document.createElementNS(NS, 'line'), dot = document.createElementNS(NS, 'circle'); dot.setAttribute('r', 3); leaders.append(line, dot); L = {el, line, dot}; live.set(id, L); }
+  L.used = true; const cls = 'lbl' + (o.on ? ' on' : ''), al = o.alpha ?? 1;
+  if (L.html !== html || L.cls !== cls){ if (L.html !== html) L.el.innerHTML = L.html = html; L.el.className = L.cls = cls; L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; if (o.vitola) L.el.setAttribute('aria-pressed', !!o.on); }
+  V2.copy(world).project(camera); const w = innerWidth, h = stage.clientHeight, ax = (V2.x * .5 + .5) * w, ay = (-V2.y * .5 + .5) * h, lx = ax + dx, ly = ay + dy;
+  const left = clamp(o.center ? lx - L.w / 2 : dx < 0 ? lx - 7 - L.w : lx + 7, 6, Math.max(6, w - L.w - 6));
+  L.el.style.transform = `translate(${left.toFixed(1)}px,${(o.center ? ly : ly - L.h / 2).toFixed(1)}px)`; L.el.style.opacity = al;
+  for (const e of [L.line, L.dot]){ e.style.display = o.bare ? 'none' : ''; e.style.opacity = al; }
+  if (!o.bare){ L.line.setAttribute('x1', ax); L.line.setAttribute('y1', ay); L.line.setAttribute('x2', lx); L.line.setAttribute('y2', ly); L.dot.setAttribute('cx', ax); L.dot.setAttribute('cy', ay); }
+}
+function placeLabels(b){
+  live.forEach(L => { L.used = false; });
+  const i = Math.round(b), alpha = clamp(1 - Math.abs(b - i) * 6), id = BEATS[i].id, k = narrow() ? .5 : 1, pt = n => cigar.point(n, V), sm = narrow();
+  if (alpha > 0 && cigar && jump < .1){
+    if (id === 'roll'){
+      label('wrapper', 'Wrapper', pt('wrapper'), 40 * k, -46 * k, {alpha}); label('binder', 'Binder', pt('binder'), 40 * k, -40 * k, {alpha});
+      label('cap', 'Cap', pt('cap'), 26 * k, -44 * k, {alpha}); label('band', 'Band', pt('band'), 10, 56 * k, {alpha});
+      const seen = new Set(); cigar.leaves.forEach(l => { if (seen.has(l.pr.id)) return; seen.add(l.pr.id); label('p' + l.pr.id, l.pr.name, pt(l.pr.id), sm ? -8 : -30, (sm ? 0 : 10) + (1.5 - ['volado', 'seco', 'viso', 'ligero'].indexOf(l.pr.id)) * (sm ? 9 : 13), {alpha, bare:sm}); });
+    } else if (id === 'finish'){ label('cap', 'Cap', pt('cap'), 34 * k, -64 * k, {alpha}); label('band', 'Band', pt('band'), -30 * k, 96 * k, {alpha}); }
+    else if (id === 'inside'){
+      const x = sliceX(), r = cigar.P.r(x), m = cigar.group.matrixWorld, at = (f, a) => V.set(x, Math.cos(a) * r * f, Math.sin(a) * r * f).applyMatrix4(m);
+      label('wrapper', 'Wrapper', at(1.0, .2), -70 * k, -74 * k, {alpha}); label('binder', 'Binder', at(.95, .95), 120 * k, -120 * k, {alpha}); label('filler', 'Filler', at(.35, 2.2), 86 * k, 110 * k, {alpha});
+    } else if (id === 'sizes') lineCigars.forEach(c => { const v = c.vitola, on = S.vitola === v.id; if (sm && !on){ label('l' + v.id, '&nbsp;', V.set(c.group.position.x, 0, 3.45).applyMatrix4(lineup.matrixWorld), 0, 2, {center:true, bare:true, vitola:v.id, alpha}); live.get('l' + v.id).el.setAttribute('aria-label', v.name); return; }
+      label('l' + v.id, `${sm ? v.name : v.name.replace(' ', '<br>')}<small>${fmtIn(v.len)} × ${v.rg}</small>`, V.set(c.group.position.x, 0, 3.45).applyMatrix4(lineup.matrixWorld), 0, 4, {center:true, bare:true, vitola:v.id, on, alpha}); });
+    else if (id === 'yours'){ const m = cigar.group.matrixWorld, R = cigar.P.R; label('dim', `${sizeName()}<small>${fmtIn(S.L)} in long, ${S.rg} ring (${(S.rg / 64).toFixed(2)} in across)</small>`, V.set(S.L * .5, -R, R + .55).applyMatrix4(m), 0, 6, {alpha, center:true, bare:true}); }
+    else if (id === 'smoke' && burn.lit && burn.x - burn.ashFrom > .3) label('ash', `${(burn.x - burn.ashFrom).toFixed(1)} in of ash`, pt('ashTip'), -30 * k, 74 * k, {alpha});
   }
-  syncDock();
-}
-function fill(el){ if (el) el.style.setProperty('--fill', ((el.value - el.min) / (el.max - el.min) * 100) + '%'); }
-function syncDock(){
-  const ch = S.chapter;
-  if (ch === 'anatomy' && sliceOn){
-    const r = $('#sliceRange'); fill(r);
-    $('#dockHint').textContent = `${sliceX.toFixed(1)} in from the foot`;
-  } else if (ch === 'anatomy'){
-    const r = $('#explodeRange'); if (!r) return;
-    if (document.activeElement !== r || tween) r.value = Math.round(explode * 1000); fill(r);
-    let si = 0; STAGES.forEach((s, i) => { if (explode >= s.at - .06) si = i; });
-    $('#dockName').textContent = STAGES[si].name; $('#dockHint').textContent = STAGES[si].hint;
-    document.querySelectorAll('.ticks button').forEach((b, i) => b.classList.toggle('on', i === si));
-    const pb = $('#playBtn'), fwd = explode < .5; pb.innerHTML = fwd ? PLAY : BACK; pb.setAttribute('aria-label', fwd ? 'Take the cigar apart' : 'Put the cigar back together');
-  } else if (ch === 'smoke'){
-    const r = $('#burnRange'); if (!r) return;
-    const k = burn.x / burnMax(), done = burn.lit && k >= .999;
-    r.disabled = !burn.lit; if (document.activeElement !== r || burn.playing) r.value = Math.round(k * 1000); fill(r);
-    const mins = smokeMins(), third = Math.min(2, Math.floor(k * 3));
-    $('#dockName').textContent = !burn.lit ? 'Unlit' : burn.ignite < 1 ? 'Toasting the foot' : done ? 'Down to the band' : THIRDS[third].name;
-    $('#dockHint').textContent = !burn.lit ? `About ${mins} minutes of smoking` : `${Math.round(k * mins)} of about ${mins} min`;
-    document.querySelectorAll('.thirds span').forEach((s, i) => s.classList.toggle('on', burn.lit && i === third));
-    const lb = $('#lightBtn'); lb.innerHTML = burn.lit && burn.playing ? PAUSE : PLAY; lb.setAttribute('aria-label', !burn.lit ? 'Light the cigar' : burn.playing ? 'Pause' : 'Keep smoking');
-    $('#puffBtn').disabled = !burn.lit || done; $('#tapBtn').disabled = !burn.lit || burn.x - burn.ashFrom < .15; $('#againBtn').hidden = !done;
-    const pace = $('#pace'), hot = burn.heat > .72; pace.style.setProperty('--heat', Math.round(clamp(burn.heat) * 100) + '%'); pace.classList.toggle('hot', hot);
-    $('#paceText').textContent = hot ? 'Running hot' : 'Pace';
-  }
-}
-function animateExplode(to, ms){ tween = {from:explode, to, t0:null, ms:ms ?? 900 + Math.abs(to - explode) * 2600}; }
-function setExplode(e){
-  const before = homeKey();
-  explode = clamp(e); cigar.setExplode(explode);
-  if (homeKey() !== before && !grabbed) goHome();
-  syncDock();
+  live.forEach((L, id) => { if (!L.used){ L.el.remove(); L.line.remove(); L.dot.remove(); live.delete(id); } });
 }
 
-/* ---------- panel ---------- */
+/* ---------- the ticket: what goes into yours ---------- */
 function silhouette(v, hex){
-  const P = makeProfile(v.head, v.len, v.rg / 128), k = 15.5, pts = [];
-  for (let i = 0; i <= 28; i++){ const x = v.len * i / 28; pts.push([x * k, P.r(x) * k]); }
-  const top = pts.map(p => `${p[0].toFixed(1)},${(10 - p[1]).toFixed(1)}`), bot = pts.reverse().map(p => `${p[0].toFixed(1)},${(10 + p[1]).toFixed(1)}`);
-  return `<svg class="sil" viewBox="0 0 124 20" aria-hidden="true"><polygon points="${top.join(' ')} ${bot.join(' ')}" fill="${hex}"/></svg>`;
-}
-function blendBar(){
-  return `<div class="blendbar" aria-hidden="true">${PRIMINGS.map(p => S.blend[p.id] ? `<i style="flex:${S.blend[p.id]};background:${p.hex}"></i>` : '').join('')}</div>`;
+  const P = makeProfile(v.head, v.len, v.rg / 128), k = 20, pts = []; for (let i = 0; i <= 28; i++){ const x = v.len * i / 28; pts.push([x * k, P.r(x) * k]); }
+  return `<svg viewBox="0 0 152 20" preserveAspectRatio="xMinYMid meet" aria-hidden="true"><polygon points="${pts.map(p => `${p[0].toFixed(1)},${(10 - p[1]).toFixed(1)}`).join(' ')} ${pts.reverse().map(p => `${p[0].toFixed(1)},${(10 + p[1]).toFixed(1)}`).join(' ')}" fill="${hex}"/></svg>`;
 }
 function blendNote(){
   const b = S.blend, n = leafCount();
@@ -204,355 +236,166 @@ function blendNote(){
   if ((b.viso + b.ligero) / n >= .5) return 'Leaning on the upper leaves: richer and stronger.';
   return 'A balanced bunch: volado to keep it burning, seco for aroma, viso and ligero for strength.';
 }
-const panels = {
-  leaf(){
-    const sel = selPriming, n = leafCount();
-    return `<h2>The leaf decides the cigar</h2>
-      <p>Leaf position on the plant changes strength: leaves higher on the plant get more sun and are stronger. Each position is picked, or primed, separately.</p>
-      <ul class="rows">${[...PRIMINGS].reverse().map(p => `<li><button class="row" type="button" data-priming="${p.id}" aria-expanded="${sel === p.id}">
-        <i class="dot" style="background:${p.hex}"></i><span><b>${p.name}</b><small>${p.where}</small></span><span class="end">${S.blend[p.id] || 0} of ${n}</span></button>
-        ${sel === p.id ? `<div class="more"><p>${p.text}</p><p class="quiet">${S.blend[p.id] || 0} of the ${n} filler leaves in your cigar come from here.</p></div>` : ''}</li>`).join('')}</ul>
-      <h3>In your filler</h3>${blendBar()}<p class="quiet">${blendNote()}</p>
-      <p><button class="btn" type="button" data-go="blend:filler">Change the blend</button></p>`;
-  },
-  blend(){
-    const tabs = [['size', 'Size'], ['wrapper', 'Wrapper'], ['filler', 'Filler'], ['origin', 'Origin']];
-    const head = `<h2>Roll a different cigar</h2><div class="subtabs" role="tablist">${tabs.map(t => `<button type="button" role="tab" data-tab="${t[0]}" aria-selected="${S.tab === t[0]}">${t[1]}</button>`).join('')}</div>`;
-    return head + panels['blend_' + S.tab]();
-  },
-  blend_size(){
-    const v = vitola(), w = wrapper();
-    return `<p class="rule">More length means more time; more ring gauge means cooler, milder-feeling smoke.</p>
-      <ul class="rows">${VITOLAS.map(x => `<li><button class="row" type="button" data-vitola="${x.id}" aria-pressed="${S.vitola === x.id}">${silhouette(x, w.hex)}<span><b>${x.name}</b><small>${x.fam}</small></span><span class="end">${fmtIn(x.len)} × ${x.rg}</span></button></li>`).join('')}</ul>
-      <p class="quiet" style="margin-top:8px">Drawn to scale. Parejos are straight-sided; figurados are tapered. Exact sizes vary by brand.</p>
-      <h3>${v ? v.name : 'Custom size'}</h3>
-      <dl class="facts"><dt>Length</dt><dd>${fmtIn(S.L)} in (${Math.round(S.L * 25.4)} mm)</dd>
-        <dt>Ring gauge</dt><dd>${S.rg}, which is ${(S.rg / 64).toFixed(2)} in across (${(S.rg / 64 * 25.4).toFixed(1)} mm)</dd>
-        ${v && v.time ? `<dt>Smoke time</dt><dd>${v.time}</dd>` : ''}</dl>
-      ${v ? `<p>${v.note}.${v.src ? ' <span class="quiet">A typical size; the study guide does not list it.</span>' : ''}</p>` : ''}
-      <h3>Or set your own</h3>
-      <div class="field"><label for="lenR">Length</label><input type="range" id="lenR" min="4" max="8.5" step=".125" value="${S.L}"><output id="lenO">${fmtIn(S.L)} in</output></div>
-      <div class="field"><label for="rgR">Ring gauge</label><input type="range" id="rgR" min="32" max="64" step="1" value="${S.rg}"><output id="rgO">${S.rg}</output></div>
-      <p class="quiet" style="margin:10px 0 6px">Head shape</p>
-      <div class="chips">${HEADS.map(h => `<button class="chip" type="button" data-head="${h.id}" aria-pressed="${S.head === h.id}">${h.name}</button>`).join('')}</div>`;
-  },
-  blend_wrapper(){
-    const w = wrapper();
-    return `<p>The wrapper is the outer leaf: the biggest contributor to visible flavor and color.</p>` +
-      ['Light', 'Medium', 'Dark'].map(sh => `<p class="shade">${sh}</p><ul class="rows">${WRAPPERS.filter(x => x.shade === sh).map(x => `<li><button class="row" type="button" data-wrapper="${x.id}" aria-pressed="${w.id === x.id}">
-        <i class="sw" style="background:${x.hex}"></i><span><b>${x.name}</b><small>${x.flavor}</small></span></button>
-        ${w.id === x.id ? `<div class="more"><p>${x.what}.</p><p class="quiet">Grown: ${x.grown}.</p></div>` : ''}</li>`).join('')}</ul>`).join('');
-  },
-  blend_filler(){
-    const n = leafCount();
-    return `<p>Filler drives most of the flavor. It is a blend of leaves from different positions on the plant, folded accordion-style so air can flow.</p>
-      <h3>Filler leaves</h3>
-      <ul class="rows">${[...PRIMINGS].reverse().map(p => { const c = S.blend[p.id] || 0; return `<li><div class="row"><i class="dot" style="background:${p.hex}"></i><span><b>${p.name}</b><small>${p.where}. ${p.text}</small></span>
-        <span class="step"><button type="button" data-blend="${p.id}:-1" aria-label="One less ${p.name} leaf" ${c <= 0 || n <= 3 ? 'disabled' : ''}>−</button><output>${c}</output><button type="button" data-blend="${p.id}:1" aria-label="One more ${p.name} leaf" ${c >= 4 || n >= 8 ? 'disabled' : ''}>+</button></span></div></li>`; }).join('')}</ul>
-      ${blendBar()}<p class="quiet">${n} leaves. ${blendNote()}</p>
-      <h3>Binder</h3><p>Holds the filler together and affects how the cigar burns.</p>
-      <div class="chips">${BINDERS.map(b => `<button class="chip" type="button" data-binder="${b.id}" aria-pressed="${S.binder === b.id}">${b.name}</button>`).join('')}</div>
-      <p style="margin-top:18px"><button class="btn" type="button" data-go="anatomy:apart">Take it apart to see the leaves</button></p>`;
-  },
-  blend_origin(){
-    const c = COUNTRIES.find(x => x.id === S.country), list = TOP50.filter(t => t[1].includes(S.country));
-    return `<p>Where the cigar is rolled. The band on the model changes with it.</p>
-      <ul class="rows">${COUNTRIES.map(x => `<li><button class="row" type="button" data-country="${x.id}" aria-pressed="${S.country === x.id}"><i class="sw" style="background:${x.band[0]};border-radius:2px"></i><span><b>${x.id}</b><small>${x.profile}</small></span></button>
-        ${S.country === x.id ? `<div class="more"><p>${x.known.replace(/\.$/, '')}.</p></div>` : ''}</li>`).join('')}</ul>
-      <h3>Cigars from ${c.id} to know</h3><ul class="cigars">${list.map(t => `<li>${t[0]}<span>${t[2]}</span></li>`).join('')}</ul>
-      <p class="quiet" style="margin-top:12px">From the study guide's top 50. Every name here belongs to its maker; the band on the model is made up.</p>`;
-  },
-  anatomy(){
-    const order = ['head', 'cap', 'band', 'wrapper', 'binder', 'filler', 'foot'];
-    return `<h2>${sliceOn ? 'Sliced clean through' : 'Three leaves and a band'}</h2>
-      <p>${sliceOn ? 'Slide the cut along the cigar. The dark outer ring is the wrapper, the ring inside it is the binder, and the folds in the middle are the filler leaves.' : 'Drag the slider under the cigar to take it apart in the order it was built, backwards. Pick any part, here or on the cigar, to read about it.'}</p>
-      <ul class="rows">${order.map(id => `<li><button class="row" type="button" data-part="${id}" aria-expanded="${selPart === id}"><span></span><span><b>${PARTS[id].name}</b></span></button>
-        ${selPart === id ? `<div class="more">${PARTS[id].text.map(t => `<p>${t}</p>`).join('')}${partContext(id)}</div>` : ''}</li>`).join('')}</ul>
-      <h3>This cigar</h3>
-      <dl class="facts"><dt>Size</dt><dd>${sizeName()}, ${fmtIn(S.L)} × ${S.rg}</dd><dt>Wrapper</dt><dd>${wrapper().name}</dd><dt>Binder</dt><dd>${binder().name}</dd><dt>Filler</dt><dd>${PRIMINGS.filter(p => S.blend[p.id]).map(p => `${S.blend[p.id]} ${p.name.toLowerCase()}`).join(', ')}</dd><dt>Rolled in</dt><dd>${S.country}</dd></dl>
-      <p><button class="btn" type="button" data-go="blend:size">Roll a different one</button></p>`;
-  },
-  smoke(){
-    const k = burn.lit ? burn.x / burnMax() : 0, third = Math.min(2, Math.floor(k * 3)), tapered = S.head !== 'round';
-    return `<h2>Cut it, toast it, take your time</h2>
-      <h3 style="margin-top:14px">The cut</h3>
-      <ul class="rows">${CUTS.filter(c => c.id !== 'none').map(c => `<li><button class="row" type="button" data-cut="${c.id}" aria-pressed="${S.cut === c.id}" ${burn.lit ? 'disabled' : ''}><span></span><span><b>${c.name}</b><small>${c.text}</small></span></button></li>`).join('')}</ul>
-      <p class="quiet" style="margin-top:8px">${burn.lit ? 'The cut is made. Start a fresh cigar to try another.' : tapered ? 'This head is tapered, so the guide points you to a punch.' : S.rg >= 54 ? 'This is a thick cigar, so the guide points you to a V-cut.' : 'Straight is the default for most cigars.'}</p>
-      <h3>Lighting</h3>
-      <p>Hold the foot an inch from the flame and rotate it to toast the edge evenly. Then draw gently while still rotating until the foot glows evenly.</p>
-      <div class="third" id="thirdBox">${burn.lit ? `<b>${THIRDS[third].name}</b><p>${THIRDS[third].text}</p>` : ''}</div>
-      <h3>While it burns</h3><ul class="tips">${SMOKE_FACTS.map(f => `<li>${f}</li>`).join('')}</ul>`;
-  },
-  lineup(){
-    const rows = [...VITOLAS].sort((a, b) => a.mins - b.mins);
-    return `<h2>Twelve sizes, side by side</h2>
-      <p class="rule">More length means more time; more ring gauge means cooler, milder-feeling smoke.</p>
-      <p>All twelve are drawn to the same scale, shortest on the left. Pick one to roll it.</p>
-      <h3>How long each one lasts</h3>
-      <ul class="times">${rows.map(v => { const m = v.time.match(/(\d+)–(\d+)/); return `<li><button class="time" type="button" data-vitola="${v.id}" aria-pressed="${S.vitola === v.id}"><span>${v.name}</span>
-        <span class="track">${m ? `<i style="left:${m[1] / 1.2}%;width:${(m[2] - m[1]) / 1.2}%"></i><em style="${m[2] > 70 ? `right:${100 - m[1] / 1.2}%;padding:0 6px 0 0` : `left:${m[2] / 1.2}%`}">${v.time}</em>` : `<em style="left:0;padding:0">Varies by brand</em>`}</span></button></li>`; }).join('')}</ul>
-      <div class="axis"><span>0</span><span>1 hour</span><span>2 hours</span></div>`;
-  }
+const TABS = {
+  wrapper(){ const w = wrapper(); return `<div class="leaves">${WRAPPERS.map(x => `<button type="button" class="leafbtn" style="--c:${x.hex}" data-wrapper="${x.id}" aria-pressed="${x.id === w.id}" aria-label="${x.name}" title="${x.name}"></button>`).join('')}</div>
+    <div class="pick"><b>${w.name}</b><p>${w.flavor}.</p><p class="soft">${w.what}.${w.grown.startsWith('A ') ? '' : ` Grown: ${w.grown}.`}</p></div><p class="soft">The wrapper is the biggest contributor to visible flavor and color.</p>`; },
+  size(){ const v = vitola(); return `<div class="sizes">${VITOLAS.map(x => `<button type="button" data-vitola="${x.id}" aria-pressed="${x.id === S.vitola}">${x.name}${silhouette(x, wrapper().hex)}</button>`).join('')}</div>
+    ${v ? `<p>${v.note}.${v.time ? ` ${v.time}.` : ''}</p>` : ''}
+    <h3>Or set your own</h3><div class="field"><label for="lenR">Length</label><input type="range" id="lenR" min="4" max="8.5" step=".125" value="${S.L}"><output id="lenO">${fmtIn(S.L)} in</output></div>
+    <div class="field"><label for="rgR">Ring gauge</label><input type="range" id="rgR" min="32" max="64" step="1" value="${S.rg}"><output id="rgO">${S.rg}</output></div>
+    <div class="chips" style="margin-top:8px">${HEADS.map(h => `<button class="chip" type="button" data-head="${h.id}" aria-pressed="${S.head === h.id}">${h.name}</button>`).join('')}</div><p class="soft" style="margin-top:12px">Ring gauge is the width in 64ths of an inch. Exact sizes vary by brand.</p>`; },
+  filler(){ const n = leafCount(); return `<p>${blendNote()}</p>${[...PRIMINGS].reverse().map(p => { const c = S.blend[p.id] || 0; return `<div class="mix"><i style="background:${p.hex}"></i><span><b>${p.name}</b><small>${p.text}</small></span><span class="step"><button type="button" data-blend="${p.id}:-1" aria-label="One less ${p.name} leaf" ${c <= 0 || n <= 3 ? 'disabled' : ''}>−</button><output>${c}</output><button type="button" data-blend="${p.id}:1" aria-label="One more ${p.name} leaf" ${c >= 4 || n >= 8 ? 'disabled' : ''}>+</button></span></div>`; }).join('')}
+    <h3>Binder</h3><div class="chips">${BINDERS.map(b => `<button class="chip" type="button" data-binder="${b.id}" aria-pressed="${S.binder === b.id}">${b.name}</button>`).join('')}</div>`; },
+  origin(){ const c = COUNTRIES.find(x => x.id === S.country), list = TOP50.filter(t => t[1].includes(S.country)); return `<div class="origins">${COUNTRIES.map(x => `<button type="button" data-country="${x.id}" aria-pressed="${x.id === S.country}"><b>${x.id}</b><small>${x.profile}</small></button>`).join('')}</div>
+    <p style="margin-top:12px">${c.known.replace(/\.$/, '')}.</p><h3>Cigars from ${c.id} to know</h3><ul class="names">${list.map(t => `<li>${t[0]}<span>${t[2]}</span></li>`).join('')}</ul><p class="soft" style="margin-top:12px">From the study guide’s top 50. Every name here belongs to its maker; Milla Alta, on the band, is made up.</p>`; }
 };
-function partContext(id){
-  if (id === 'wrapper') return `<p class="quiet">On this cigar: ${wrapper().name}. ${wrapper().flavor}.</p>`;
-  if (id === 'binder') return `<p class="quiet">On this cigar: ${binder().name}.</p>`;
-  if (id === 'filler') return `<p class="quiet">On this cigar: ${leafCount()} leaves. ${blendNote()}</p>`;
-  if (id === 'band') return `<p class="quiet">Milla Alta is a made-up marque for this model.</p>`;
-  return '';
+function renderTicket(){
+  const old = $('#ticket .body'), top = old && old.dataset.tab === S.tab ? old.scrollTop : 0; if (!TABS[S.tab]) S.tab = 'wrapper';
+  $('#ticket').innerHTML = `<header><h2>Make it yours</h2><p class="soft">${sizeName()}, ${wrapper().name}, ${binder().name} binder, rolled in ${S.country === 'Dominican Republic' ? 'the ' : ''}${S.country}</p></header>
+    <div class="tabs" role="tablist">${[['wrapper', 'Wrapper'], ['size', 'Size'], ['filler', 'Filler'], ['origin', 'Origin']].map(t => `<button type="button" role="tab" data-tab="${t[0]}" aria-selected="${S.tab === t[0]}">${t[1]}</button>`).join('')}</div><div class="body" data-tab="${S.tab}">${TABS[S.tab]()}</div>`;
+  $('#ticket .body').scrollTop = top; $$('#ticket input[type=range]').forEach(fill);
 }
-function renderPanel(){ $('#panel').innerHTML = panels[S.chapter](); document.querySelectorAll('.panel input[type=range]').forEach(fill); }
-
-/* ---------- labels ---------- */
-const labelsEl = $('#labels'), leaders = $('#leaders'), live = new Map(), V = new THREE.Vector3(), V2 = new THREE.Vector3();
-const NS = 'http://www.w3.org/2000/svg';
-function label(id, text, world, dx, dy, o = {}){
-  let L = live.get(id);
-  if (!L){
-    const el = document.createElement('div'); el.className = 'lbl'; labelsEl.append(el);
-    const line = document.createElementNS(NS, 'line'), dot = document.createElementNS(NS, 'circle'); dot.setAttribute('r', 2.5); leaders.append(line, dot);
-    L = {el, line, dot, text:null}; live.set(id, L);
-  }
-  L.used = true;
-  const cls = 'lbl' + (o.cls ? ' ' + o.cls : '');
-  if (L.text !== text || L.cls !== cls){ L.el.innerHTML = text; L.text = text; L.el.className = L.cls = cls; L.w = L.el.offsetWidth; }
-  V2.copy(world).project(camera);
-  const w = stage.clientWidth, h = stage.clientHeight, ax = (V2.x * .5 + .5) * w, ay = (-V2.y * .5 + .5) * h, lx = ax + dx, ly = ay + dy;
-  const pad = o.center ? 0 : dx < 0 ? -6 : 6, left = clamp(lx + pad - (o.center ? L.w / 2 : dx < 0 ? L.w : 0), 4, Math.max(4, w - L.w - 4));
-  L.el.style.transform = `translate(${left.toFixed(1)}px,${ly.toFixed(1)}px) translate(0,${o.center ? '0' : '-50%'})`;
-  const showLine = !o.noLine;
-  L.line.style.display = L.dot.style.display = showLine ? '' : 'none';
-  if (showLine){ L.line.setAttribute('x1', ax); L.line.setAttribute('y1', ay); L.line.setAttribute('x2', lx); L.line.setAttribute('y2', ly); L.dot.setAttribute('cx', ax); L.dot.setAttribute('cy', ay); }
+function renderCuts(){
+  $('#cuts').innerHTML = CUTS.filter(c => c.id !== 'none').map(c => `<button type="button" data-cut="${c.id}" aria-pressed="${S.cut === c.id}"><b>${c.name}</b><small>${c.text}</small></button>`).join('');
+  $('#cutTip').textContent = S.head !== 'round' ? 'Yours has a tapered head, so try the punch.' : S.rg >= 54 ? 'Yours is a thick cigar, so try the V-cut.' : '';
 }
-let dimEls = null;
-function dimension(a, b, text){
-  if (!dimEls){ dimEls = [0, 1, 2].map(() => { const l = document.createElementNS(NS, 'line'); l.setAttribute('class', 'dim'); leaders.append(l); return l; }); }
-  const w = stage.clientWidth, h = stage.clientHeight, pa = a.clone().project(camera), pb = b.clone().project(camera);
-  const ax = (pa.x * .5 + .5) * w, ay = (-pa.y * .5 + .5) * h, bx = (pb.x * .5 + .5) * w, by = (-pb.y * .5 + .5) * h, len = Math.hypot(bx - ax, by - ay) || 1, nx = -(by - ay) / len * 6, ny = (bx - ax) / len * 6;
-  const set = (l, x1, y1, x2, y2) => { l.setAttribute('x1', x1); l.setAttribute('y1', y1); l.setAttribute('x2', x2); l.setAttribute('y2', y2); l.style.display = ''; };
-  set(dimEls[0], ax, ay, bx, by); set(dimEls[1], ax - nx, ay - ny, ax + nx, ay + ny); set(dimEls[2], bx - nx, by - ny, bx + nx, by + ny);
-  label('dim', text, a.clone().lerp(b, .5), 0, 10, {noLine:true, center:true});
-}
-function placeLabels(){
-  live.forEach(L => { L.used = false; });
-  if (dimEls) dimEls.forEach(l => { l.style.display = 'none'; });
-  const ch = S.chapter, narrow = stage.clientWidth < 620, k = narrow ? .6 : 1;
-  if (S.labels && cigar){
-    const pt = n => cigar.point(n, V), P = cigar.P, on = id => ({cls:selPart === id ? 'on' : ''});
-    if (ch === 'anatomy' && sliceOn){
-      const r = P.r(sliceX), m = cigar.group.matrixWorld, at = (f, a) => V.set(sliceX, Math.cos(a) * r * f, Math.sin(a) * r * f).applyMatrix4(m);
-      label('wrapper', 'Wrapper', at(.985, -.5), -70 * k, -46 * k, on('wrapper')); label('binder', 'Binder', at(.93, -1.9), -76 * k, 10, on('binder')); label('filler', 'Filler', at(.3, 2.2), -60 * k, 62 * k, on('filler'));
-    } else if (ch === 'anatomy'){
-      const E = explode;
-      if (E < .12){ label('head', 'Head', pt('head'), 44 * k, 26 * k, on('head')); label('foot', 'Foot', pt('foot'), -40 * k, 44 * k, on('foot')); label('filler', 'Filler', pt('filler'), -64 * k, -12, on('filler')); }
-      label('cap', 'Cap', pt('cap'), 30 * k, -52 * k, on('cap')); label('band', 'Band', pt('band'), 6, -62 * k, on('band'));
-      label('wrapper', 'Wrapper', pt('wrapper'), -18 * k, -64 * k, on('wrapper'));
-      if (E > .52) label('binder', 'Binder', pt('binder'), -70 * k, -30 * k, on('binder'));
-      if (E > .86){ const seen = new Set(); cigar.leaves.forEach(l => { if (seen.has(l.pr.id)) return; seen.add(l.pr.id); V.fromBufferAttribute(l.mesh.geometry.attributes.position, l.tip).applyMatrix4(l.mesh.matrixWorld); label('p' + l.pr.id, narrow ? l.pr.name : `${l.pr.name}<small>${l.pr.where}</small>`, V, -84 * k, 0); }); }
-    } else if (ch === 'blend'){
-      const m = cigar.group.matrixWorld, y = -P.R - .3;
-      dimension(new THREE.Vector3(0, y, 0).applyMatrix4(m), new THREE.Vector3(P.L, y, 0).applyMatrix4(m), `${fmtIn(P.L)} in long`);
-      label('ring', `${S.rg} ring<small>${(S.rg / 64).toFixed(2)} in across</small>`, V.set(0, P.footR, 0).applyMatrix4(m), -50 * k, -44 * k);
-    } else if (ch === 'smoke' && burn.lit){
-      label('ember', burn.ignite < 1 ? 'Toasting the edge' : 'Burn line', pt('burn').add(V2.set(0, P.R, 0).applyQuaternion(root.quaternion)), 22, -58 * k);
-      if (cigar.ash.visible && burn.x - burn.ashFrom > .3) label('ash', `Ash<small>${(burn.x - burn.ashFrom).toFixed(1)} in</small>`, pt('ashTip'), -54 * k, 34 * k);
-    }
-  }
-  if (S.labels && ch === 'leaf'){
-    [...PRIMINGS].forEach(p => { label('z' + p.id, `${p.name}<small>${p.where}</small>`, plant.zonePoint(p.id, V).add(V2.set(-1.9, 0, 0)), narrow ? -6 : -70, 0, {cls:selPriming === p.id ? 'on' : '', noLine:narrow}); });
-  }
-  if (ch === 'lineup'){
-    lineCigars.forEach(c => { if (narrow && S.vitola !== c.vitola.id) return; V.set(c.group.position.x, -.25, 0).applyMatrix4(lineup.matrixWorld); label('l' + c.vitola.id, `${narrow ? c.vitola.name : c.vitola.name.replace(' ', '<br>')}<small>${fmtIn(c.vitola.len)} × ${c.vitola.rg}</small>`, V, 0, 8, {noLine:true, center:true, cls:'name' + (S.vitola === c.vitola.id ? ' on' : '')}); });
-  }
-  live.forEach((L, id) => { if (!L.used){ L.el.remove(); L.line.remove(); L.dot.remove(); live.delete(id); } });
-}
-
-/* ---------- pointer: turn, zoom, pick ---------- */
-const pointers = new Map(); let moved = 0, pinch = 0, vx = 0, vy = 0;
-const AX = new THREE.Vector3(1, 0, 0), AY = new THREE.Vector3(0, 1, 0), QT = new THREE.Quaternion();
-function turn(dx, dy){
-  grabbed = true;
-  root.quaternion.premultiply(QT.setFromAxisAngle(AY, dx * .0065));
-  if (!upright()) root.quaternion.premultiply(QT.setFromAxisAngle(AX, dy * .0065));
-  qTarget.copy(root.quaternion);
-}
-canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, {x:e.clientX, y:e.clientY}); moved = 0; vx = vy = 0; canvas.classList.add('dragging'); });
-canvas.addEventListener('pointermove', e => {
-  const p = pointers.get(e.pointerId);
-  if (!p){ canvas.classList.toggle('hovering', !!hit(e)); return; }
-  const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
-  if (pointers.size === 2){ const [a, b] = [...pointers.values()], d = Math.hypot(a.x - b.x, a.y - b.y); if (pinch) zoom = clamp(zoom * pinch / d, .45, 2.2); pinch = d; moved = 99; return; }
-  moved += Math.abs(dx) + Math.abs(dy); turn(dx, dy); vx = dx; vy = dy;
-});
-const up = e => { if (!pointers.has(e.pointerId)) return; pointers.delete(e.pointerId); pinch = 0; canvas.classList.remove('dragging'); if (moved < 6 && e.type === 'pointerup') pick(e); };
-canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
-canvas.addEventListener('wheel', e => { e.preventDefault(); zoom = clamp(zoom * Math.exp(e.deltaY * .0012), .45, 2.2); }, {passive:false});
-canvas.addEventListener('keydown', e => { const d = {ArrowLeft:[-24, 0], ArrowRight:[24, 0], ArrowUp:[0, -24], ArrowDown:[0, 24]}[e.key]; if (d){ e.preventDefault(); turn(d[0], d[1]); } });
-const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-function hit(e){
-  const r = canvas.getBoundingClientRect(); ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1); ray.setFromCamera(ndc, camera);
-  const target = S.chapter === 'lineup' ? lineup : S.chapter === 'leaf' ? plant.group : S.chapter === 'anatomy' ? holder : null;
-  if (!target) return null;
-  const h = ray.intersectObject(target, true).find(i => i.object.visible && (i.object.userData.part || i.object.userData.priming || i.object.userData.vitola));
-  return h ? h.object.userData : null;
-}
-function pick(e){
-  const u = hit(e); if (!u) return;
-  if (S.chapter === 'lineup' && u.vitola) chooseVitola(u.vitola);
-  else if (S.chapter === 'leaf' && u.priming) choosePriming(u.priming);
-  else if (S.chapter === 'anatomy' && u.part){ selPart = selPart === u.part ? null : u.part; renderPanel(); document.querySelector('.panel [aria-expanded="true"]')?.scrollIntoView({block:'nearest', behavior:reduced ? 'auto' : 'smooth'}); }
-}
-
-/* ---------- choices ---------- */
-function chooseVitola(id){ const v = VITOLAS.find(x => x.id === id); Object.assign(S, {vitola:id, L:v.len, rg:v.rg, head:v.head}); sliceX = Math.min(sliceX, v.len - .5); save(); queueRebuild(); renderPanel(); if (S.chapter === 'anatomy') renderDock(); }
-function choosePriming(id){ selPriming = selPriming === id ? null : id; plant.highlight(selPriming); renderPanel(); }
-function custom(){ S.vitola = (VITOLAS.find(v => v.len === S.L && v.rg === S.rg && v.head === S.head) || {}).id || null; save(); queueRebuild(); }
-
-document.addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
-  if (d.chapter) return setChapter(d.chapter);
-  if (d.vitola) return chooseVitola(d.vitola);
-  if (d.wrapper){ S.wrapper = d.wrapper; save(); queueRebuild(); return renderPanel(); }
-  if (d.binder){ S.binder = d.binder; save(); queueRebuild(); return renderPanel(); }
-  if (d.country){ S.country = d.country; save(); queueRebuild(); return renderPanel(); }
-  if (d.head){ S.head = d.head; custom(); return renderPanel(); }
-  if (d.tab){ S.tab = d.tab; save(); return renderPanel(); }
-  if (d.blend){ const [id, by] = d.blend.split(':'); S.blend[id] = clamp((S.blend[id] || 0) + +by, 0, 4); save(); queueRebuild(); return renderPanel(); }
-  if (d.priming) return choosePriming(d.priming);
-  if (d.part){ selPart = selPart === d.part ? null : d.part; return renderPanel(); }
-  if (d.stage) return animateExplode(STAGES[+d.stage].at);
-  if (d.go){ const [ch, sub] = d.go.split(':'); if (ch === 'blend') S.tab = sub; setChapter(ch); if (sub === 'apart') animateExplode(1); return; }
-  if (d.cut){ S.cut = d.cut; save(); cigar.setCut(S.cut); goHomeHead(); return renderPanel(); }
-  switch (d.act){
-    case 'labels': S.labels = !S.labels; save(); return renderTools();
-    case 'reset': goHome(); zoom = 1; return;
-    case 'slice': sliceOn = !sliceOn; tween = null; if (sliceOn){ explode = 0; sliceX = clamp(sliceX, .4, S.L - .5); } applyChapterToCigar(); goHome(); renderTools(); renderDock(); return renderPanel();
-    case 'play': return animateExplode(explode < .5 ? 1 : 0);
-    case 'light': return light();
-    case 'puff': return puff();
-    case 'tap': return dropAsh();
-    case 'relight': Object.assign(burn, {lit:false, ignite:0, x:0, ashFrom:0, boost:0, heat:0, playing:false}); smoke.clear(); applyChapterToCigar(); goHome(); renderPanel(); return syncDock();
-  }
-});
-document.addEventListener('input', e => {
-  const t = e.target; fill(t);
-  if (t.id === 'explodeRange'){ tween = null; setExplode(t.value / 1000); }
-  else if (t.id === 'sliceRange'){ sliceX = +t.value; cigar.setSlice(sliceX); syncDock(); }
-  else if (t.id === 'burnRange'){ burn.playing = false; burn.x = t.value / 1000 * burnMax(); if (burn.x < burn.ashFrom + .03) burn.ashFrom = Math.max(0, burn.x - .7); if (burn.x - burn.ashFrom > 1.2) burn.ashFrom = burn.x - .9; thirdCheck(); syncDock(); }
-  else if (t.id === 'lenR'){ S.L = +t.value; $('#lenO').textContent = fmtIn(S.L) + ' in'; custom(); }
-  else if (t.id === 'rgR'){ S.rg = +t.value; $('#rgO').textContent = S.rg; custom(); }
-});
-document.addEventListener('change', e => { if (e.target.id === 'lenR' || e.target.id === 'rgR') renderPanel(); });
+function sizeNote(){ const v = vitola(); $('#sizeNote').innerHTML = v ? `<b>${v.name}.</b> ${v.note}.${v.time ? ` ${v.time}.` : ''}` : ''; }
+function fill(el){ if (el) el.style.setProperty('--fill', ((el.value - el.min) / (el.max - el.min) * 100) + '%'); }
+function syncSlice(){ $('#sliceO').textContent = `${sliceX().toFixed(1)} in from the foot`; fill($('#sliceR')); }
 
 /* ---------- smoking ---------- */
-function goHomeHead(){ goHome(); }
-function light(){
-  if (!burn.lit){
-    if (S.cut === 'none'){ notice('Cut the cap first so the cigar can draw.'); return; }
-    Object.assign(burn, {lit:true, ignite:0, x:.02, ashFrom:0, boost:.6, heat:.15, playing:true}); goHome(); renderPanel();
-  } else if (burn.x >= burnMax() * .999) return;
-  else burn.playing = !burn.playing;
-  syncDock();
+const burn = {lit:false, ignite:0, x:0, ashFrom:0, glow:0, pull:0, held:false, heldFor:0, heat:0, exhale:0, running:true};
+const burnMax = () => cigar.P.bandX - .85;
+const ashBits = []; let uiKey = '';
+function renderSmoke(){
+  const k = burn.lit ? burn.x / burnMax() : 0, third = Math.min(2, Math.floor(k * 3)), done = burn.lit && k >= .999, m = !burn.lit ? 'unlit' : burn.ignite < 1 ? 'toast' : done ? 'done' : 'lit' + third, key = m + S.vitola + S.L + S.rg;
+  if (key !== uiKey){ uiKey = key; const ui = $('#smokeUI');
+    ui.innerHTML = !burn.lit ? `<h2>Light it slowly</h2><p>Hold the foot an inch from the flame and rotate it to toast the edge evenly. Then draw gently while still rotating until the foot glows evenly.</p><p class="soft">Yours should last about ${smokeMins()} minutes.</p><div class="acts"><button class="btn" type="button" data-act="light">Light it</button></div>`
+      : done ? `<h2>Down to the band</h2><p>Let it go out on its own in the ashtray.</p><div class="acts"><button class="btn" type="button" data-act="fresh">Smoke another</button><button class="btn plain" type="button" data-goto="yours">Change the cigar</button></div>`
+      : `<h2>${m === 'toast' ? 'Toasting the foot' : THIRDS[third].name}</h2><div class="now"><p>${m === 'toast' ? 'Even heat, all the way round.' : THIRDS[third].text}</p><p class="soft" id="tip"></p></div>
+        <div class="acts"><button class="btn draw" type="button" id="draw"><span>Hold to draw</span></button><button class="btn plain" type="button" data-act="tap" id="tap">Tap the ash</button></div>
+        <div class="pace" id="pace"><span>Heat</span><i></i></div><div class="slide"><label for="burnR">Skip ahead <output id="burnO"></output></label><input type="range" id="burnR" min="0" max="1000" value="0"></div>`;
+    ui.innerHTML += `<details><summary>Smoking it well</summary><ul>${SMOKE_FACTS.map(f => `<li>${f}</li>`).join('')}</ul></details>`; }
+  if (burn.lit && !done){
+    const len = burn.x - burn.ashFrom, hot = burn.heat > .72, tip = hot ? 'Too fast. Puffing faster makes it hot and bitter.' : len > .95 ? 'About an inch of ash. Time to tap it off.' : burn.x > .5 && len > .5 ? SMOKE_FACTS[3] : SMOKE_FACTS[0];
+    const t = $('#tip'); if (t.textContent !== tip) t.textContent = tip; $('#pace').style.setProperty('--heat', clamp(burn.heat) * 100 + '%'); $('#draw').style.setProperty('--pull', burn.pull.toFixed(3)); $('#tap').disabled = len < .15;
+    const r = $('#burnR'); if (document.activeElement !== r || burn.held) r.value = k * 1000; fill(r); $('#burnO').textContent = `${Math.round(k * smokeMins())} of about ${smokeMins()} min`;
+  }
 }
-let exhaleAt = 0;
-function puff(){
-  if (!burn.lit) return;
-  burn.boost = 1; burn.heat = Math.min(1.2, burn.heat + .3); burn.playing = true; exhaleAt = performance.now() + 650;
-  if (burn.heat > .72) notice('Slow down. Puffing faster makes it hot and bitter.');
-}
+function light(){ Object.assign(burn, {lit:true, ignite:0, x:.02, ashFrom:0, glow:0, pull:0, held:false, heat:.1, exhale:0}); renderSmoke(); }
+function fresh(){ burn.lit = false; fluid.clear(); renderSmoke(); }
 function dropAsh(){
   const len = burn.x - burn.ashFrom; if (!burn.lit || len < .15) return;
-  const m = new THREE.Mesh(cigar.ash.geometry, new THREE.MeshStandardMaterial({map:cigar.ash.material.map, normalMap:cigar.ash.material.normalMap, color:0xe9e6e1, roughness:1, transparent:true}));
-  cigar.ash.updateWorldMatrix(true, false); cigar.ash.matrixWorld.decompose(m.position, m.quaternion, m.scale); m.castShadow = true;
-  scene.add(m); ashBits.push({m, vy:0, spin:new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5).multiplyScalar(3), life:0});
-  burn.ashFrom = burn.x - .04;
+  const m = new THREE.Mesh(cigar.ash.geometry, cigar.ashMat.clone()); m.material.onBeforeCompile = () => {}; m.material.emissive.set(0); m.material.transparent = true;
+  cigar.ash.updateWorldMatrix(true, false); cigar.ash.matrixWorld.decompose(m.position, m.quaternion, m.scale); m.castShadow = true; scene.add(m); ashBits.push({m, vy:0, wz:.6 + Math.random(), life:0, r:cigar.P.R}); burn.ashFrom = burn.x - .04;
+  while (ashBits.length > 4){ const o = ashBits.shift(); scene.remove(o.m); o.m.material.dispose(); }
 }
-let lastThird = -1;
-function thirdCheck(){
-  const third = burn.lit ? Math.min(2, Math.floor(burn.x / burnMax() * 3)) : -1;
-  if (third !== lastThird){ lastThird = third; const box = $('#thirdBox'); if (box) box.innerHTML = third < 0 ? '' : `<b>${THIRDS[third].name}</b><p>${THIRDS[third].text}</p>`; }
+let acc = 0; const uvp = new THREE.Vector3();
+const toUV = v => { uvp.copy(v).project(camera); return [uvp.x * .5 + .5, uvp.y * .5 + .5]; };
+function smokeFrame(dt, time){
+  const f = post.final.uniforms, here = beat > N - 1.35 && burn.lit; ember.intensity = 0; flame.visible = false;
+  ashBits.forEach(b => { b.m.visible = beat > N - 1.35; if (b.rest) return; b.vy -= 22 * dt; b.m.position.y += b.vy * dt; b.m.rotation.z += b.wz * dt; const fl = .30 + b.r * .85; if (b.m.position.y < fl){ b.m.position.y = fl; b.rest = true; } });
+  if (!here){ f.uSmoke.value = Math.max(0, f.uSmoke.value - dt * 2); if (!burn.lit) return; }
+  if (here){
+    const max = burnMax(), lit = beat > N - 1.02;
+    if (burn.ignite < 1) { burn.ignite = Math.min(1, burn.ignite + dt / 3.4); burn.x = .02 + .06 * burn.ignite; }
+    else if (burn.x < max) burn.x = Math.min(max, burn.x + dt * max / 150 * (1 + burn.pull * 7));
+    burn.pull = clamp(burn.pull + (burn.held ? dt / 1.6 : -dt / .7)); burn.heat = clamp(burn.heat + (burn.held ? dt * .20 : -dt * .055), 0, 1.15); if (burn.held) burn.heldFor += dt;
+    if (burn.x - burn.ashFrom > 1.25) dropAsh();
+    burn.glow = clamp(.24 * smooth(.3, 1, burn.ignite) + .03 * Math.sin(time * 2.3) + burn.pull * .8);
+    cigar.point('burn', V); ember.position.copy(V).add(V2.set(0, .5, 1.1)); ember.intensity = burn.glow * 2.2;
+    if (burn.ignite < 1){ const k = smooth(0, .12, burn.ignite) * (1 - smooth(.82, 1, burn.ignite)); flame.visible = true; flame.position.copy(V).add(V2.set(-.34, -.42, .12)); flame.scale.set(1.25, 1.35 * (1 + .05 * Math.sin(time * 17)), 1); flame.quaternion.copy(camera.quaternion); flame.material.uniforms.k.value = k; flame.material.uniforms.t.value = time; ember.intensity += k * 9; }
+    f.uSmoke.value = Math.min(1, f.uSmoke.value + dt * 2); f.uEmberC.value.set(1, .30, .06).multiplyScalar(burn.glow * .9);
+    // smoke leaves the hot edge in thin sheets
+    const scale = 10 / cam.d, [ux, uy] = toUV(V); f.uEmber.value.set(ux, uy); const live = lit ? 1 : 0;
+    for (const [o, w] of [[-.16, 1], [.09, .7]]){ V2.copy(V).setX(V.x + o); const [x, y] = toUV(V2); fluid.ink(x + Math.sin(time * 1.7 + o * 40) * .002, y, dt * live * w * (17 * burn.ignite + 24 * smooth(.02, .4, burn.pull) * +!burn.held), .000028 * scale); fluid.push(x, y, Math.sin(time * .9 + o * 9) * 1.2, 260 * dt, .0005 * scale); }
+    if (burn.exhale > 0){ burn.exhale -= dt; cigar.point('head', V); const [x, y] = toUV(V), k = burn.puff * smooth(0, .3, burn.exhale); fluid.push(x + .01, y, 420 * dt * k * 3, 90 * dt * k, .0016); fluid.ink(x + .012, y, dt * k * 15, .0004); }
+    fluid.step(Math.min(dt, 1 / 40), time); f.tS.value = fluid.texture; renderSmoke();
+  }
 }
-const headDir = new THREE.Vector3(), tmp = new THREE.Vector3();
-function smokeFrame(dt, t){
-  if (S.chapter !== 'smoke' || !cigar){ emberLight.intensity = 0; return; }
-  if (burn.lit){
-    const max = burnMax();
-    if (burn.ignite < 1){ burn.ignite = Math.min(1, burn.ignite + dt / 2.6); burn.x = .02 + .05 * burn.ignite; }
-    else if (burn.playing){ burn.x = Math.min(max, burn.x + dt * max / 60 * (1 + burn.boost * .6)); if (burn.x >= max){ burn.playing = false; notice('Smoked down to the band. Let it go out on its own in the ashtray.', 6000); } }
-    if (burn.x - burn.ashFrom > 1.12) dropAsh();
-    burn.boost = Math.max(0, burn.boost - dt * .55); burn.heat = Math.max(0, burn.heat - dt * .11);
-    const glow = clamp(.3 * burn.ignite + .08 * Math.sin(t * 2.3) + burn.boost * .7);
-    cigar.setBurn(burn.x, burn.ashFrom, glow, t);
-    cigar.point('burn', V); emberLight.position.copy(V); emberLight.intensity = glow * 5;
-    headDir.set(1, 0, 0).applyQuaternion(root.quaternion);
-    // a thin ribbon off the foot, thicker right after a puff
-    const rate = (burn.playing || burn.boost > .05 ? 24 : 8) + burn.boost * 70; smokeAcc += rate * dt;
-    while (smokeAcc > 1){ smokeAcc--; cigar.point(cigar.ash.visible ? 'burn' : 'burn', V); smoke.emit(V, tmp.copy(headDir).multiplyScalar(-.05).setY(.42), cigar.P.R * .9, .1 + burn.boost * .12, 5.5); }
-    if (exhaleAt && performance.now() > exhaleAt){ exhaleAt = 0; cigar.point('head', V); for (let i = 0; i < 46; i++) smoke.emit(V, tmp.copy(headDir).multiplyScalar(.8 + Math.random() * .9).setY(.2 + Math.random() * .3), .08, .16 + Math.random() * .1, 4.5); }
-    thirdCheck(); syncDock();
-  } else { emberLight.intensity = 0; if (lastThird !== -1) thirdCheck(); }
-}
-let smokeAcc = 0;
+function hold(on){ if (!burn.lit || burn.ignite < 1) return; if (on && !burn.held){ burn.held = true; burn.heldFor = 0; } else if (!on && burn.held){ burn.held = false; if (burn.heldFor > .25){ burn.puff = clamp(burn.heldFor / 1.4, .35, 1); burn.exhale = 1.1; } } }
+
+/* ---------- pointer ---------- */
+const drag = {on:false}, mouse = {x:0, y:0};
+canvas.addEventListener('pointerdown', e => { if (e.button) return; drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.touch = e.pointerType === 'touch'; canvas.setPointerCapture(e.pointerId); canvas.classList.add('dragging'); });
+addEventListener('pointermove', e => {
+  if (beat > N - 1.3 && burn.lit && fluid.V){ const dx = e.clientX - mouse.x, dy = e.clientY - mouse.y; if (Math.abs(dx) + Math.abs(dy) < 200) fluid.push(e.clientX / innerWidth, 1 - e.clientY / stage.clientHeight, clamp(dx * 1.6, -70, 70), clamp(-dy * 1.6, -70, 70), .0016); }
+  mouse.x = e.clientX; mouse.y = e.clientY; if (!drag.on) return;
+  orbit.az -= (e.clientX - drag.x) * .0055; if (!drag.touch) orbit.el += (e.clientY - drag.y) * .004; orbit.el = clamp(orbit.el, -.5, .9); drag.x = e.clientX; drag.y = e.clientY;
+});
+const drop = () => { drag.on = false; canvas.classList.remove('dragging'); hold(false); };
+addEventListener('pointerup', drop); addEventListener('pointercancel', drop); addEventListener('blur', drop);
+document.addEventListener('pointerdown', e => { if (e.target.closest('#draw')) hold(true); });
+document.addEventListener('keydown', e => { if (e.target.id === 'draw' && (e.key === ' ' || e.key === 'Enter')){ e.preventDefault(); if (!e.repeat) hold(true); } });
+document.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') hold(false); });
+document.addEventListener('contextmenu', e => { if (e.target.closest('#draw')) e.preventDefault(); });
+
+/* ---------- choices ---------- */
+function changed(){ save(); fresh(); queueRebuild(); renderTicket(); renderCuts(); syncSlice(); sizeNote(); }
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if (d.goto) return goto(d.goto);
+  if (d.vitola){ const v = VITOLAS.find(x => x.id === d.vitola); Object.assign(S, {vitola:v.id, L:v.len, rg:v.rg, head:v.head}); return changed(); }
+  if (d.wrapper){ S.wrapper = d.wrapper; return refocus(changed, `[data-wrapper="${d.wrapper}"]`); }
+  if (d.binder){ S.binder = d.binder; return refocus(changed, `[data-binder="${d.binder}"]`); }
+  if (d.country){ S.country = d.country; return refocus(changed, `[data-country="${d.country}"]`); }
+  if (d.head){ S.head = d.head; custom(); return refocus(changed, `[data-head="${d.head}"]`); }
+  if (d.tab){ S.tab = d.tab; save(); return refocus(renderTicket, `[data-tab="${d.tab}"]`); }
+  if (d.blend){ const [id, by] = d.blend.split(':'); S.blend[id] = clamp((S.blend[id] || 0) + +by, 0, 4); return refocus(changed, `[data-blend="${d.blend}"]`); }
+  if (d.cut){ S.cut = d.cut; save(); return refocus(renderCuts, `[data-cut="${d.cut}"]`); }
+  if (d.act === 'light') light(); else if (d.act === 'tap') dropAsh(); else if (d.act === 'fresh') fresh();
+});
+const refocus = (fn, sel) => { fn(); $(sel)?.focus({preventScroll:true}); };
+function custom(){ S.vitola = (VITOLAS.find(v => v.len === S.L && v.rg === S.rg && v.head === S.head) || {}).id || null; }
+$('#mark').addEventListener('click', e => { e.preventDefault(); goto('top'); });
+document.addEventListener('input', e => {
+  const t = e.target; fill(t);
+  if (t.id === 'sliceR'){ sliceK = t.value / 1000; syncSlice(); }
+  else if (t.id === 'burnR'){ burn.ignite = 1; burn.x = Math.max(.08, t.value / 1000 * burnMax()); if (burn.x < burn.ashFrom + .03) burn.ashFrom = Math.max(0, burn.x - .7); if (burn.x - burn.ashFrom > 1.2) burn.ashFrom = burn.x - .9; }
+  else if (t.id === 'lenR'){ S.L = +t.value; $('#lenO').textContent = fmtIn(S.L) + ' in'; custom(); save(); fresh(); queueRebuild(); }
+  else if (t.id === 'rgR'){ S.rg = +t.value; $('#rgO').textContent = S.rg; custom(); save(); fresh(); queueRebuild(); }
+});
+document.addEventListener('change', e => { if (e.target.id === 'lenR' || e.target.id === 'rgR') changed(); });
 
 /* ---------- frame ---------- */
+let near = -1;
+function chrome(b){
+  const i = Math.round(b); if (i === near) return; near = i; const A = BEATS[i]; orbit.home = true;
+  document.body.className = (A.night ? 'night' : 'day') + (A.side === 't' ? ' top' : ''); let nav = null; for (let k = 0; k <= i; k++) if (BEATS[k].nav) nav = BEATS[k].id;
+  $$('#chapters button').forEach(x => x.setAttribute('aria-current', x.dataset.goto === nav)); $('#mark').classList.toggle('on', i > 0);
+  const s = document.body.style, w = A.set === 'field' ? '214,208,170' : A.night ? '8,9,11' : '176,191,178'; s.setProperty('--k', A.side === 'c' ? .55 : A.side === 'y' ? 0 : 1); s.setProperty('--dir', A.side === 'r' ? '270deg' : A.side === 't' ? '180deg' : '90deg');
+  s.setProperty('--wash', `rgba(${w},${A.night ? .74 : .80})`); s.setProperty('--wash2', `rgba(${w},${A.night ? .42 : .50})`);
+}
+let q = 1;
 function resize(){
-  const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
-  renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix();
-  smoke.points.material.uniforms.uScale.value = renderer.domElement.height / (2 * Math.tan(camera.fov * Math.PI / 360));
+  const w = innerWidth, h = stage.clientHeight; if (!w || !h) return; const pr = STILL ? +(Q.get('pr') || 1) : Math.min(devicePixelRatio, 2) * q;
+  renderer.setPixelRatio(pr); renderer.setSize(w, h, false); post.q = q; post.size(renderer.domElement.width, renderer.domElement.height); fluid.size(w / h); measure();
 }
-new ResizeObserver(resize).observe(stage);
-
-/* What the camera has to fit, in inches: half width, half height, center y. */
-function framing(){
-  const ch = S.chapter, L = S.L, R = S.rg / 128;
-  if (ch === 'leaf') return {hw:4.6, hh:5, cy:4.2, gy:0, lift:.1};
-  if (ch === 'lineup') return {hw:7.5, hh:4.9, cy:3.6, gy:0, lift:.08};
-  if (ch === 'anatomy' && !sliceOn){
-    const e = smooth(explode * 2.4), long = cigar ? cigar.wrap.length / 2 + .5 : 4.5;
-    return {hw:lerp(L / 2 + .9, Math.max(long, L / 2 + 2.9), e), hh:lerp(1.6, 5.3, e), cy:lerp(0, -.35, e), gy:lerp(-R - 1.15, -6.4, e), lift:0, ex:lerp(0, .7, e)};
-  }
-  if (ch === 'anatomy') return {hw:L / 2 + .2, hh:1.3, cy:0, gy:-R - 1.15, lift:0};
-  if (ch === 'smoke') return {hw:L / 2 + 1.2, hh:2.6, cy:.7, gy:-R - 1.3, lift:0};
-  return {hw:L / 2 + .9, hh:1.75, cy:0, gy:-R - 1.15, lift:0};
+function paint(dt, time){
+  if (Math.abs(beat - idx('sizes')) < 1) rebuildLineup();
+  direct(beat, time); scene.updateMatrixWorld(); smokeFrame(dt, time); placeLabels(beat); chrome(beat);
+  post.render(scene, camera, cam.d, cam.ap, time);
 }
-let last = performance.now(), camY = 0, camX = 0, gY = -1.5;
+let last = 0, slow = 0, frames = 0;
 function frame(now){
   requestAnimationFrame(frame);
-  const dt = Math.min(.05, (now - last) / 1000), t = now / 1000; last = now;
-  if (tween){ if (tween.t0 == null) tween.t0 = now; const k = clamp((now - tween.t0) / tween.ms); setExplode(lerp(tween.from, tween.to, ease(k))); if (k >= 1) tween = null; }
-  if (!pointers.size){
-    if (Math.abs(vx) + Math.abs(vy) > .2){ turn(vx, vy); vx *= .92; vy *= .92; }
-    else if (!grabbed) root.quaternion.slerp(qTarget, 1 - Math.exp(-dt * 4.5));
-  }
-  const f = framing(), th = Math.tan(camera.fov * Math.PI / 360), dk = $('#dock'), df = dk.hidden ? 0 : Math.min(.5, (dk.offsetHeight + 22) / stage.clientHeight), hh = f.hh / (1 - df);
-  const want = Math.max(hh / th, f.hw / (th * camera.aspect)) * 1.06 * zoom, a = 1 - Math.exp(-dt * 5);
-  dist = lerp(dist, want, a); camY = lerp(camY, f.cy - want / 1.06 * th * df, a); camX = lerp(camX, f.ex || 0, a); gY = lerp(gY, f.gy, a);
-  camera.position.set(camX, camY + dist * f.lift, dist); camera.lookAt(camX, camY, 0);
-  ground.position.y = gY; key.position.set(-3, 13 + Math.max(0, camY), 5); key.target.position.set(0, camY * .5, 0);
-  ground.material.opacity = S.chapter === 'anatomy' ? lerp(.5, .28, explode) : .5;
-  smokeFrame(dt, t); smoke.update(dt, t);
-  for (let i = ashBits.length - 1; i >= 0; i--){
-    const b = ashBits[i]; b.life += dt; b.vy -= 14 * dt; b.m.position.y += b.vy * dt;
-    b.m.rotation.x += b.spin.x * dt; b.m.rotation.z += b.spin.z * dt;
-    if (b.m.position.y < gY + .15){ b.m.position.y = gY + .15; b.vy = 0; b.spin.set(0, 0, 0); b.m.material.opacity -= dt * .7; }
-    if (b.m.material.opacity <= 0 || b.life > 8){ scene.remove(b.m); b.m.material.dispose(); ashBits.splice(i, 1); }
-  }
-  root.updateMatrixWorld(true); camera.updateMatrixWorld();
-  placeLabels();
-  renderer.render(scene, camera);
+  const ms = now - last, dt = Math.min(.05, ms / 1000); last = now; if (!dt) return;
+  readScroll(); jump = Math.max(0, jump - dt * 1.6); if (jump > .6) beat = goal; else { const d = goal - beat; beat += Math.abs(d) < .0004 ? d : d * (1 - Math.exp(-dt * (reduced ? 40 : 8))); }
+  if (!drag.on && orbit.home){ const k = Math.exp(-dt * 3); orbit.az *= k; orbit.el *= k; if (Math.abs(orbit.az) + Math.abs(orbit.el) < .002) orbit.home = false; }
+  paint(dt, now / 1000);
+  // hold the frame rate: give up pixels before smoothness
+  if (++frames > 40 && ms < 400){ slow = slow * .95 + ms * .05; if (slow > 27 && q > .5){ q = Math.max(.5, q - .17); slow = 16; frames = 0; resize(); } }
 }
-
-/* ---------- start ---------- */
+function still(b = beat, time = 12){ beat = goal = b; const i = Math.round(b); scrollTo(0, spots[i].a + 2); paint(1 / 60, time); }
 async function start(){
-  try{ await Promise.all([document.fonts.load('italic 600 68px "Bodoni Moda"'), document.fonts.load('600 25px "Archivo"')]); }catch(e){}
-  leafTextures('wrapper');
-  rebuild(); resize();
-  const opening = S.chapter === 'anatomy' && !reduced;
-  if (opening){ explode = 1; }
-  setChapter(S.chapter);
-  dist = Math.max(framing().hh / Math.tan(camera.fov * Math.PI / 360), 20); gY = framing().gy; camY = framing().cy;
-  requestAnimationFrame(frame);
-  requestAnimationFrame(() => { $('#loading').classList.add('done'); if (opening) setTimeout(() => animateExplode(0, 3600), 700); });
+  try{ await Promise.all([document.fonts.load('78px "Goblin One"'), document.fonts.load('600 25px "Archivo"')]); }catch(e){}
+  renderTicket(); renderCuts(); renderSmoke(); sizeNote(); leafTextures('wrapper'); rebuild(); syncSlice(); resize(); new ResizeObserver(resize).observe(stage); addEventListener('resize', resize);
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  if (STILL){ $('#loading').remove(); still(0); return; }
+  // draw each place once behind the loading screen, so nothing compiles mid-scroll
+  for (const b of [1, 6, 9.5, 12, 14.8]){ beat = b; paint(0, 0); await new Promise(r => setTimeout(r)); }
+  readScroll(); beat = goal; paint(0, 0); last = performance.now(); requestAnimationFrame(frame); $('#loading').classList.add('done');
 }
-start();
-if (location.search.includes('debug')) window.__app = {S, burn, get explode(){ return explode; }, set zoom(v){ zoom = v; }, turn, dropAsh, step(n){ let t = performance.now() / 1000; for (let i = 0; i < n; i++){ t += 1 / 60; smokeFrame(1 / 60, t); smoke.update(1 / 60, t); } }, setChapter, setExplode, animateExplode, get cigar(){ return cigar; }, light, puff};
+if (DEBUG || STILL) window.__app = {S, burn, orbit, still, light, hold, changed, BEATS, post, get cigar(){ return cigar; }, setSlice(v){ sliceK = v; }, run(n, b = N - 1){ beat = goal = b; scrollTo(0, spots[Math.round(b)].a + 2); for (let i = 0; i < n; i++){ simT += 1 / 40; if (i === n - 1) paint(1 / 40, simT); else { direct(beat, simT); smokeFrame(1 / 40, simT); } } }, info:() => renderer.info.render};
+let simT = 20;
+start().then(() => { document.documentElement.dataset.ready = '1'; });

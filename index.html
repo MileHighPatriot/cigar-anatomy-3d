@@ -4,35 +4,27 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cigar Anatomy</title>
-<meta name="claude:search" content="An interactive 3D cigar. Unroll it leaf by leaf, slice it open, rebuild it in twelve sizes and fifteen wrappers, then cut it, light it and watch it burn. Dark green studio look with a tobacco plant, a size line-up and a smoking simulation. Also a cigar anatomy explorer or cigar study model.">
-<meta name="description" content="A cigar you can unroll leaf by leaf, slice open, rebuild in any size and wrapper, then cut, light and smoke.">
+<meta name="claude:search" content="A scroll-through 3D story of a cigar over one day. Start in a tobacco field at dawn, roll the cigar leaf by leaf on a sunlit bench, slice it open, choose a size and wrapper, then cut it, light it and smoke it at night. Painted wood, cured leaf and drifting smoke. Also a cigar anatomy explorer or cigar study model.">
+<meta name="description" content="Roll a cigar leaf by leaf, slice it open, make it your own, then light it.">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#0b1210">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b1210'/%3E%3Crect x='7' y='27' width='46' height='10' rx='5' fill='%23834c2e'/%3E%3Crect x='38' y='26' width='7' height='12' fill='%23d6ae55'/%3E%3Ccircle cx='8' cy='32' r='4.5' fill='%23ff6b2c'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#5d7a70">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%235d7a70'/%3E%3Crect x='7' y='25' width='50' height='14' rx='7' fill='%23683a20'/%3E%3Crect x='38' y='24' width='9' height='16' fill='%23a3222a'/%3E%3C/svg%3E">
+<link rel="preload" href="assets/fonts/goblin-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/archivo-latin-wdth-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="app.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
 </head>
 <body>
-<div class="app" id="app">
-  <header class="bar">
-    <h1 class="mark">Cigar Anatomy</h1>
-    <nav class="chapters" id="chapters" aria-label="Chapters"></nav>
-    <p class="now" id="now"></p>
-  </header>
-
-  <main class="stage" id="stage">
-    <canvas id="c" tabindex="0" aria-label="3D view. Drag to turn it, scroll or pinch to zoom, arrow keys also turn it."></canvas>
-    <svg class="leaders" id="leaders" aria-hidden="true"></svg>
-    <div class="labels" id="labels" aria-hidden="true"></div>
-    <div class="tools" id="tools"></div>
-    <p class="notice" id="notice" role="status" hidden></p>
-    <div class="dock" id="dock" hidden></div>
-    <div class="loading" id="loading"><span>Rolling your cigar</span></div>
-  </main>
-
-  <aside class="panel" id="panel" aria-label="Details"></aside>
+<div class="stage" id="stage">
+  <canvas id="c" aria-hidden="true"></canvas>
+  <div class="scrim" id="scrim"></div>
+  <svg class="leaders" id="leaders" aria-hidden="true"></svg>
 </div>
+<header class="bar"><a class="mark" href="#top" id="mark">Cigar Anatomy</a><nav class="chapters" id="chapters" aria-label="Chapters"></nav></header>
+<main class="story" id="story"></main>
+<div class="labels" id="labels"></div>
+<p class="notice" id="notice" role="status" hidden></p>
+<div class="loading" id="loading"><span>Sorting the leaf</span></div>
 <noscript>This page needs JavaScript and WebGL to draw the cigar.</noscript>
 <script type="module" src="src/main.js"></script>
 </body>
