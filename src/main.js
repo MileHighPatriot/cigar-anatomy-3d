@@ -50,9 +50,16 @@ const BEATS = [
     html:text('The wrapper', PARTS.wrapper.text[0], 'It is wound on in a spiral from foot to head, as one long strip.')},
   {id:'finish', set:'bench', side:'l', t:[1.0, .2, 0], hw:2.2, hh:1.35, az:.50, el:.40, fov:20, ap:26, B:4,
     html:text('Cap and band', PARTS.cap.text[0], PARTS.band.text[0])},
-  {id:'inside', nav:'Inside', set:'bench', side:'r', cls:'hold', t:[-1.0, .1, .1], hw:1.65, hh:1.1, az:-1.02, el:.30, fov:18, ap:28, B:4, slice:1,
-    html:text('Cut through the middle', 'The dark outer ring is the wrapper, the ring inside it is the binder, and the folds in the middle are the filler leaves.') +
+  {id:'parts', nav:'Anatomy', set:'bench', side:'t', cls:'hold', t:[0, .2, 0], hw:3.0, hh:1.5, az:-.16, el:.36, fov:20, ap:9, B:4, look:1,
+    html:`<h2 id="partH"></h2><p id="partP"></p><div class="chips" id="partC"></div>`},
+  {id:'layers', set:'bench', side:'l', cls:'hold', t:[-.1, .36, 0], hw:2.75, hh:1.5, az:-.34, el:.40, fov:20, ap:12, B:4, peel:1, look:1,
+    html:text('Three layers', 'The wrapper is what you see and much of what you taste. The binder holds the bunch together and affects how it burns. The filler drives most of the flavor.') +
+      `<div class="slide"><label for="peelR">Peel it back</label><input type="range" id="peelR" min="0" max="1000" value="1000"></div>`},
+  {id:'inside', set:'bench', side:'r', cls:'hold', t:[-1.0, .1, 0], hw:1.04, hh:.72, az:-1.26, el:.20, fov:18, ap:12, B:4, slice:1, look:1,
+    html:text('Cut it across', 'Two thin rings, wrapper then binder, around whole leaves folded like an accordion. The dark gaps are where the air goes.') + `<div class="chips" id="pickC"></div><p class="soft" id="pickP"></p>` +
       `<div class="slide"><label for="sliceR">Where to cut <output id="sliceO"></output></label><input type="range" id="sliceR" min="0" max="1000" value="380"></div>`},
+  {id:'split', set:'bench', side:'t', cls:'hold', t:[0, .3, .5], hw:2.95, hh:1.45, az:-.10, el:.74, fov:20, ap:7, B:4, half:1, look:.8,
+    html:`<h2>Split it end to end</h2><p id="splitP"></p><div class="acts"><button class="btn" type="button" data-act="splitCut" id="splitB"></button></div>`},
   {id:'sizes', nav:'Sizes', set:'sizes', side:'t', cls:'hold', cut:1, t:[0, 0, .15], hw:7.4, hh:4.0, az:0, el:1.36, fov:22, ap:3,
     html:text('Twelve sizes', 'More length means more time; more ring gauge means cooler, milder-feeling smoke. All twelve are to scale. Pick one to roll it.') + '<p id="sizeNote"></p>'},
   {id:'yours', nav:'Yours', set:'bench', side:'y', cls:'hold', cut:1, t:[0, .25, 0], hw:3.1, hh:1.7, az:-.34, el:.42, fov:21, ap:20, B:4,
@@ -99,8 +106,8 @@ flame.visible = false; scene.add(flame);
 let cigar = null, lineCigars = [], lineKey = '';
 const params = v => ({L:v ? v.len : S.L, rg:v ? v.rg : S.rg, head:v ? v.head : S.head, wrapper:wrapper(), binderHex:binder().hex, blend:S.blend, brand:S.brand, name:v ? v.name : sizeName(), country:S.country});
 function rebuild(){
-  if (cigar){ holder.remove(cigar.group); cigar.dispose(); }
-  cigar = new Cigar(params()); cigar.group.position.x = -S.L / 2; holder.add(cigar.group); cigar.setCut('none'); lastCut = ''; trim();
+  if (cigar){ holder.remove(cigar.group, cigar.side); cigar.dispose(); }
+  cigar = new Cigar(params()); cigar.group.position.x = -S.L / 2; holder.add(cigar.group, cigar.side); cigar.setCut('none'); lastCut = ''; trim();
 }
 const trim = () => trimBands([cigar, ...lineCigars].map(c => c.bandTex));
 const ORDER = [...VITOLAS].sort((a, b) => a.len - b.len || a.rg - b.rg), GAP = 1.2;
@@ -126,16 +133,38 @@ let jump = 0; // a quick veil when the nav skips ahead
 const C = hex => new THREE.Color(hex), mixC = (a, b, t) => a.clone().lerp(b, t), narrow = () => !portrait && innerWidth <= 820;
 let portrait = null; // set while a poster is being taken
 const vw = () => portrait ? portrait.w : innerWidth, vh = () => portrait ? portrait.h : stage.clientHeight;
+// the outside, part by part: where it is, how to look at it, where its name goes
+const LAND = [
+  {id:'foot', name:'Foot', text:PARTS.foot.text[0], x:() => .05, a:.5, dx:-46, dy:-84, hw:1.0, az:-.98, el:.20},
+  {id:'wrapper', name:'Wrapper', text:`${PARTS.wrapper.text[0]} It is wound on in a spiral from foot to head.`, x:() => S.L * .36, a:.35, dx:-30, dy:-96, hw:1.15, az:-.10, el:.50},
+  {id:'band', name:'Band', text:PARTS.band.text[0], x:() => cigar.P.bandX, a:.2, dx:-34, dy:-104, hw:.95, az:.10, el:.50},
+  {id:'shoulder', name:'Shoulder', text:'Where the head starts to curve. Cut above it, never into it, or the wrapper unravels.', x:() => cigar.P.tapered ? cigar.P.bandX + .5 : S.L - cigar.P.R * .74, a:1.7, dx:-26, dy:92, hw:.95, az:.30, el:.26},
+  {id:'cap', name:'Cap', text:PARTS.cap.text[0], x:() => S.L - .24, a:.25, dx:18, dy:-108, hw:.95, az:.50, el:.34},
+  {id:'head', name:'Head', text:'The end you smoke from, closed by the cap.', x:() => S.L - .03, a:1.3, dx:44, dy:44, hw:.9, az:1.12, el:.22}
+];
+let part = null, pcam = null, pickId = null, splitCut = false, peelK = 1, airK = 0;
+const partShot = () => { const p = LAND.find(l => l.id === part); return shot(p ? {id:'part', set:'bench', side:narrow() ? 't' : 'q', t:[0, .34, 0], x:p.x, hw:p.hw, hh:.62, az:p.az, el:p.el, fov:20, ap:16, B:4} : {...BEATS[idx('parts')], id:'whole'}); };
+function renderAnatomy(){
+  const p = LAND.find(l => l.id === part), n = leafCount();
+  $('#partH').textContent = p ? p.name : 'Know your way around it'; $('#partP').textContent = p ? p.text : 'Six names cover the outside of any cigar, from the end you light to the end you smoke. Tap one to go there.';
+  $('#partC').innerHTML = [{id:'', name:'Whole cigar'}, ...LAND].map(l => `<button class="chip" type="button" data-part="${l.id}" aria-pressed="${(part || '') === l.id}">${l.name}</button>`).join('');
+  if (pickId && !S.blend[pickId]) pickId = null; const q = pickId && PR(pickId);
+  $('#pickC').innerHTML = `<button class="chip" type="button" data-pick="" aria-pressed="${!q}">All</button>` + PRIMINGS.filter(l => S.blend[l.id]).map(l => `<button class="chip" type="button" data-pick="${l.id}" aria-pressed="${pickId === l.id}">${l.name}</button>`).join('');
+  $('#pickP').textContent = q ? `${S.blend[q.id]} of the ${n} filler leaves ${S.blend[q.id] === 1 ? 'is' : 'are'} ${q.name.toLowerCase()}. ${q.text}` : `This one has ${n} filler leaves. Pick a kind to find it in the bunch.`;
+  $('#splitP').textContent = splitCut ? 'Now air can move. It runs through the folds, along whole leaves that go the length of the cigar, and out at the head.' : 'Long filler: whole leaves that run from foot to head. The cap is still sealed, so nothing can draw through it yet.';
+  $('#splitB').textContent = splitCut ? 'Put the cap back' : 'Cut the cap';
+}
 const LIGHT = {
   field:{fog:C('#d6cda0').multiplyScalar(.86), near:.72, far:34, lo:C('#dccf9f'), hi:C('#7f9ba0'), sun:C('#ffcf8a'), env:.5, exp:1.05, key:0, dawn:6},
   bench:{fog:C('#8d988a').multiplyScalar(.42), near:1.25, far:26, lo:C('#8d988a').multiplyScalar(.42), hi:C('#aeb3a0').multiplyScalar(.6), sun:C('#ffe2b4'), env:.62, exp:1.2, key:8.2, dawn:0},
   dusk:{fog:C('#1a2229').multiplyScalar(.5), near:1.3, far:36, lo:C('#131a21').multiplyScalar(.35), hi:C('#0a0e14').multiplyScalar(.3), sun:C('#ffc186'), env:.42, exp:1.15, key:4.6, dawn:0}
 };
 const region = b => narrow() ? (b.side === 't' ? {w:1, h:.66, x:.5, y:.60} : b.side === 'y' ? {w:.96, h:.36, x:.5, y:.27} : b.side === 'c' ? {w:1, h:.5, x:.5, y:.56} : {w:.96, h:.48, x:.5, y:.32})
-  : {l:{w:.60, h:.86, x:.675, y:.51}, r:{w:.60, h:.86, x:.325, y:.51}, y:{w:.58, h:.86, x:.31, y:.52}, t:{w:.97, h:.70, x:.5, y:.62}, c:{w:.86, h:.8, x:.57, y:.52}, p:{w:.9, h:.62, x:.5, y:.52}}[b.side];
+  : {l:{w:.60, h:.86, x:.675, y:.51}, r:{w:.60, h:.86, x:.325, y:.51}, y:{w:.58, h:.86, x:.31, y:.52}, t:{w:.97, h:.70, x:.5, y:.62}, c:{w:.86, h:.8, x:.57, y:.52}, q:{w:.6, h:.54, x:.66, y:.68}, p:{w:.9, h:.62, x:.5, y:.52}}[b.side];
 function shot(b){
-  const r = region(b), asp = vw() / (portrait ? vh() : innerHeight), tan = Math.tan(b.fov * Math.PI / 360), grow = b.set === 'bench' ? S.L / 5 : 1, small = b.id === 'cut' || b.id === 'inside' || b.id === 'smoke' ? 1 : grow;
-  let t = b.t.slice(); if (b.id === 'cut') t[0] = S.L / 2 - .55; if (b.id === 'inside') t[0] = -S.L / 2 + sliceX() * .80; if (b.id === 'finish') t[0] = S.L / 2 - 1.5; if (b.id === 'toast') t[0] = -S.L / 2 + .15; if (b.id === 'smoke') t[0] = -S.L / 2 + 1.75;
+  if (b.id === 'parts' && pcam) return pcam;
+  const r = region(b), asp = vw() / (portrait ? vh() : innerHeight), tan = Math.tan(b.fov * Math.PI / 360), grow = b.set === 'bench' ? S.L / 5 : 1, small = b.id === 'cut' || b.id === 'inside' || b.id === 'part' || b.id === 'smoke' ? 1 : grow;
+  let t = b.t.slice(); if (b.id === 'cut') t[0] = S.L / 2 - .55; if (b.id === 'inside') t = [-S.L / 2 + sliceX(), cigar.P.R, -(cigar.P.R + .10)]; if (b.id === 'part') t[0] += b.x() - S.L / 2; if (b.id === 'finish') t[0] = S.L / 2 - 1.5; if (b.id === 'toast') t[0] = -S.L / 2 + .15; if (b.id === 'smoke') t[0] = -S.L / 2 + 1.75;
   return {t, d:Math.max(b.hh * (b.B < 4 ? 1 : 1) / (tan * r.h), b.hw * small / (tan * asp * r.w)), az:b.az, el:b.el, fov:b.fov, x:r.x, y:r.y, ap:b.ap};
 }
 const TOAST = {id:'toast', set:'bench', side:'l', t:[0, 1.95, 0], hw:1.35, hh:1.2, az:-.98, el:.10, fov:20, ap:22, B:4};
@@ -165,11 +194,12 @@ function direct(b, time){
   dawn.color.copy(LIGHT.field.sun); dawn.intensity = isField ? LIGHT.field.dawn : 0; dawn.shadow.autoUpdate = isField;
   key.shadow.autoUpdate = !isField;
   if (!late){ // the sun, through the shutters, moving across the bench
-    const day = clamp((b - 6) / 7, -.6, 1), top = set === 'sizes'; key.map = gobo('shutters'); key.angle = top ? .30 : .235; key.penumbra = .1;
+    const day = clamp((b - 6) / 10, -.6, 1), top = set === 'sizes'; key.map = gobo('shutters'); key.angle = top ? .30 : .235; key.penumbra = .1;
     key.position.set(-13 + day * 3, 17 - day * 4, -17 - day * 2).multiplyScalar(1.15); key.target.position.set(top ? .5 : .3 + Math.sin(time * .11) * .06, 0, top ? 0 : -.4);
     key.color.copy(LIGHT.bench.sun).lerp(C('#ff9a4e'), smooth(0, .4, n)); key.intensity = isField ? 0 : LIGHT.bench.key * (1 - smooth(.05, .42, n)) * (top ? .95 : 1);
   } else { key.map = gobo('lamp'); key.angle = .52; key.position.set(-5.2, 10, .8); key.target.position.set(-.8, 0, .2); key.color.copy(LIGHT.dusk.sun); key.intensity = LIGHT.dusk.key * smooth(.48, .9, n); }
-  rim.intensity = late ? .3 * smooth(.5, 1, n) : 0;
+  // by day this is a soft light from the reader's side, for looking closely
+  const study = set === 'bench' && !late ? isCut ? +(cur.look || 0) : lerp(A.look || 0, D.look || 0, e) : 0; rim.position.set(...(late ? [-6, 5, -9] : [Math.sin(cam.az - .45) * 11, 6, Math.cos(cam.az - .45) * 11])); rim.color.set(late ? 0x9db8d8 : 0xffe9cf); rim.intensity = late ? .3 * smooth(.5, 1, n) : study * .8;
 
   // field
   const zt = isField ? (A.zone >= 0 || D.zone >= 0) && !isCut ? [0, 1, 2, 3].map(k => lerp(A.zone < 0 || A.zone == null ? 1 : +(A.zone === k), D.zone < 0 || D.zone == null ? 1 : +(D.zone === k), e)) : cur.zone >= 0 ? [0, 1, 2, 3].map(k => +(k === cur.zone)) : [1, 1, 1, 1] : [1, 1, 1, 1];
@@ -183,13 +213,17 @@ function direct(b, time){
     const lit = burn.lit && tray > .98;
     if (lit) cigar.setBurn(burn.x, burn.ashFrom, burn.glow, time); else cigar.setBurn(null);
     cigar.setEdge(tray > .98 ? burn.edge : NOEDGE); cigar.setHeat(burn.toast && tray > .98 ? burn.mean : 0, burn.held ? 1 : .25, time); cigar.group.rotation.x = tray > .98 ? burn.turn : 0;
-    cigar.setSlice(sl > .02 ? sliceX() : null, smooth(.1, 1, sl) * 1.0);
-    const type = cutK > .97 ? S.cut : 'none'; if (type !== lastCut){ if (lastCut !== '' ) cutAt = time; if (lastCut !== '' && type !== 'none' && !STILL) sound.snip(); lastCut = type; }
-    cutOff = STILL ? 1 : clamp((time - cutAt) / .8); cigar.setCut(type, cutOff); if (cigar.offCap && tray > .02) cigar.offCap.g.visible = false;
+    const has = k => isCut ? cur[k] || 0 : lerp(A[k] || 0, D[k] || 0, f), half = smooth(.5, 1, has('half')), cutS = smooth(.45, 1, sl);
+    cigar.setPeel(B > 3.99 ? smooth(.35, 1, has('peel')) * peelK : 0);
+    cigar.setSlice(cutS > .001 && half < .001 ? sliceX() : null, cutS);
+    const type = cutK > .97 ? S.cut : half > .9 && splitCut ? 'straight' : 'none'; if (type !== lastCut){ if (lastCut !== '' ) cutAt = time; if (lastCut !== '' && type !== 'none' && !STILL) sound.snip(); lastCut = type; }
+    cutOff = STILL ? 1 : clamp((time - cutAt) / .8); cigar.setCut(type, cutOff); if (cigar.offCap && (tray > .02 || half > 0)) cigar.offCap.g.visible = false;
+    cigar.setHalf(half, airK, reduced ? 0 : time);
     holder.position.y = lerp(rest, on, dn) + 1.1 * up * (1 - dn) + (cur.id === 'smoke' ? .62 * smooth(0, 1, burn.tk) : 0); holder.rotation.z = lerp(0, .0, dn) + .10 * up * (1 - dn);
     bench.tray.visible = tray > .01; bench.tray.position.set(-S.L / 2 - .62, 0, lerp(-9, 0, smooth(.12, .6, tray)));
+    if (half > 0) cigar.group.rotation.x = cigar.roll; cigar.side.position.x = -S.L / 2;
     holder.updateMatrixWorld(true);
-    const u = bench.u, a0 = B > .98 ? Math.max(sl > .02 ? sliceX() : 0, lit ? burn.ashFrom : 0) : 0; u.uA.value.set(a0, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uB.value.set(S.L, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uR.value = P.R; u.uAO.value = smooth(.3, 1, B) * (1 - smooth(1.0, 1.15, B) * (1 - smooth(2.9, 3, B)) * .0);
+    const u = bench.u, a0 = B > .98 ? Math.max(cutS > .001 ? sliceX() : 0, lit ? burn.ashFrom : 0) : 0; u.uA.value.set(a0, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uB.value.set(S.L, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uR.value = P.R; u.uAO.value = smooth(.3, 1, B) * (1 - smooth(1.0, 1.15, B) * (1 - smooth(2.9, 3, B)) * .0);
     u.uTray.value.set(bench.tray.position.x, bench.tray.position.z, TRAY.r, bench.tray.visible ? 1 : 0);
   } else { bench.tray.visible = false; bench.u.uAO.value = 0; bench.u.uTray.value.w = 0; }
 
@@ -208,7 +242,7 @@ function direct(b, time){
 const labelsEl = $('#labels'), leaders = $('#leaders'), live = new Map(), NS = 'http://www.w3.org/2000/svg', V2 = new THREE.Vector3();
 function label(id, html, world, dx, dy, o = {}){
   let L = live.get(id);
-  if (!L){ const el = document.createElement(o.vitola ? 'button' : 'div'); if (o.vitola){ el.type = 'button'; el.dataset.vitola = o.vitola; } labelsEl.append(el); const line = document.createElementNS(NS, 'line'), dot = document.createElementNS(NS, 'circle'); dot.setAttribute('r', 3); leaders.append(line, dot); L = {el, line, dot}; live.set(id, L); }
+  if (!L){ const el = document.createElement(o.vitola || o.part ? 'button' : 'div'); if (o.vitola){ el.type = 'button'; el.dataset.vitola = o.vitola; } if (o.part){ el.type = 'button'; el.dataset.part = o.part; } labelsEl.append(el); const line = document.createElementNS(NS, 'line'), dot = document.createElementNS(NS, 'circle'); dot.setAttribute('r', 3); leaders.append(line, dot); L = {el, line, dot}; live.set(id, L); }
   L.used = true; const cls = 'lbl' + (o.on ? ' on' : ''), al = o.alpha ?? 1;
   if (L.html !== html || L.cls !== cls){ if (L.html !== html) L.el.innerHTML = L.html = html; L.el.className = L.cls = cls; L.w = L.el.offsetWidth; L.h = L.el.offsetHeight; if (o.vitola) L.el.setAttribute('aria-pressed', !!o.on); }
   V2.copy(world).project(camera); const w = innerWidth, h = stage.clientHeight, ax = (V2.x * .5 + .5) * w, ay = (-V2.y * .5 + .5) * h, lx = ax + dx, ly = ay + dy;
@@ -225,10 +259,17 @@ function placeLabels(b){
       label('wrapper', 'Wrapper', pt('wrapper'), 40 * k, -46 * k, {alpha}); label('binder', 'Binder', pt('binder'), 40 * k, -40 * k, {alpha});
       label('cap', 'Cap', pt('cap'), 26 * k, -44 * k, {alpha}); label('band', 'Band', pt('band'), 10, 56 * k, {alpha});
       const seen = new Set(); cigar.leaves.forEach(l => { if (seen.has(l.pr.id)) return; seen.add(l.pr.id); label('p' + l.pr.id, l.pr.name, pt(l.pr.id), sm ? -8 : -30, (sm ? 0 : 10) + (1.5 - ['volado', 'seco', 'viso', 'ligero'].indexOf(l.pr.id)) * (sm ? 9 : 13), {alpha, bare:sm}); });
+    } else if (id === 'parts'){
+      const m = cigar.group.matrixWorld; LAND.forEach(l => { const x = l.x(), r = cigar.P.r(x) + WALL; V.set(x, Math.cos(l.a) * r, Math.sin(l.a) * r).applyMatrix4(m); V2.copy(V).project(camera); if (Math.abs(V2.x) > .97 || (part && part !== l.id)) return; label('a' + l.id, l.name, V, l.dx * k, l.dy * (sm ? .62 : 1), {alpha, part:l.id, on:part === l.id}); });
+    } else if (id === 'layers'){
+      const m = cigar.group.matrixWorld, L = S.L, at = (x, a) => { const r = cigar.P.r(x); return V.set(x, Math.cos(a) * r, Math.sin(a) * r).applyMatrix4(m); }, w = cigar.peelW.value, bi = cigar.peelB.value;
+      label('wrapper', 'Wrapper', at(Math.max(L * .5, w + .62), .3), 30 * k, -84 * k, {alpha}); if (w > .9) label('binder', 'Binder', at((Math.max(bi, 0) + w) / 2 + .1, .3), 6, -92 * k, {alpha}); if (bi > .5) label('filler', 'Filler', at(bi * .42, .4), -26 * k, -84 * k, {alpha});
+    } else if (id === 'split'){ const m = cigar.group.matrixWorld, at = (x, y) => V.set(x, y * cigar.P.r(x), 0).applyMatrix4(m); label('foot', 'Foot', at(.02, 0), -30 * k, -60 * k, {alpha}); label('head', splitCut ? 'Air out' : 'Sealed', at(Math.min(cigar.U.clip.value.y, S.L) - .02, 0), 34 * k, -58 * k, {alpha}); if (splitCut) label('in', 'Air in', at(.02, -.5), -30 * k, 40 * k, {alpha});
     } else if (id === 'finish'){ label('cap', 'Cap', pt('cap'), 34 * k, -64 * k, {alpha}); label('band', 'Band', pt('band'), -30 * k, 96 * k, {alpha}); }
     else if (id === 'inside'){
       const x = sliceX(), r = cigar.P.r(x), m = cigar.group.matrixWorld, at = (f, a) => V.set(x, Math.cos(a) * r * f, Math.sin(a) * r * f).applyMatrix4(m);
-      label('wrapper', 'Wrapper', at(1.0, .2), -70 * k, -74 * k, {alpha}); label('binder', 'Binder', at(.95, .95), 120 * k, -120 * k, {alpha}); label('filler', 'Filler', at(.35, 2.2), 86 * k, 110 * k, {alpha});
+      label('wrapper', 'Wrapper', at(1.0, .35), 34 * k, -58 * k, {alpha}); label('binder', 'Binder', at(.945, -.45), -16 * k, -74 * k, {alpha});
+      const sp = pickId && cigar.sectionTex.spots[pickId]; if (sp) label('pick', PR(pickId).name, V.set(x, sp.y * r, sp.z * r).applyMatrix4(m), 30 * k, 150 * k, {alpha}); else label('filler', 'Filler', at(.6, 2.6), 30 * k, 96 * k, {alpha});
     } else if (id === 'sizes') lineCigars.forEach(c => { const v = c.vitola, on = S.vitola === v.id; if (sm && !on){ label('l' + v.id, '&nbsp;', V.set(c.group.position.x, 0, 3.45).applyMatrix4(lineup.matrixWorld), 0, 2, {center:true, bare:true, vitola:v.id, alpha}); live.get('l' + v.id).el.setAttribute('aria-label', v.name); return; }
       label('l' + v.id, `${sm ? v.name : v.name.replace(' ', '<br>')}<small>${fmtIn(v.len)} × ${v.rg}</small>`, V.set(c.group.position.x, 0, 3.45).applyMatrix4(lineup.matrixWorld), 0, 4, {center:true, bare:true, vitola:v.id, on, alpha}); });
     else if (id === 'yours'){ const m = cigar.group.matrixWorld, R = cigar.P.R; label('dim', `${sizeName()}<small>${fmtIn(S.L)} in long, ${S.rg} ring (${(S.rg / 64).toFixed(2)} in across)</small>`, V.set(S.L * .5, -R, R + .55).applyMatrix4(m), 0, 6, {alpha, center:true, bare:true}); }
@@ -402,10 +443,13 @@ document.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter'
 document.addEventListener('contextmenu', e => { if (e.target.closest('#draw, #dial, #fix')) e.preventDefault(); });
 
 /* ---------- choices ---------- */
-function changed(){ save(); fresh(); queueRebuild(); renderTicket(); renderCuts(); syncSlice(); sizeNote(); }
+function changed(){ renderAnatomy(); save(); fresh(); queueRebuild(); renderTicket(); renderCuts(); syncSlice(); sizeNote(); }
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.goto) return goto(d.goto);
+  if (d.part !== undefined){ part = d.part || null; const lab = b.classList.contains('lbl'); return refocus(renderAnatomy, lab ? `#partC [data-part="${d.part}"]` : `[data-part="${d.part}"]`); }
+  if (d.pick !== undefined){ pickId = d.pick || null; return refocus(renderAnatomy, `[data-pick="${d.pick}"]`); }
+  if (d.act === 'splitCut'){ splitCut = !splitCut; return renderAnatomy(); }
   if (d.vitola){ const v = VITOLAS.find(x => x.id === d.vitola); Object.assign(S, {vitola:v.id, L:v.len, rg:v.rg, head:v.head}); return changed(); }
   if (d.wrapper){ S.wrapper = d.wrapper; return refocus(changed, `[data-wrapper="${d.wrapper}"]`); }
   if (d.binder){ S.binder = d.binder; return refocus(changed, `[data-binder="${d.binder}"]`); }
@@ -449,13 +493,14 @@ async function setSound(on){ try{ await sound.set(on); }catch(e){ sound.on = fal
 document.addEventListener('visibilitychange', () => { if (sound.ctx && sound.on) document.hidden ? sound.ctx.suspend() : sound.ctx.resume(); });
 let lastB = 4;
 function listen(dt){
-  const set = BEATS[Math.round(beat)].set, B = beat > idx('roll') && beat < idx('inside') ? lerp(BEATS[Math.floor(beat)].B, BEATS[Math.min(N - 1, Math.floor(beat) + 1)].B ?? 4, beat % 1) : lastB, v = dt ? Math.abs(B - lastB) / dt : 0; lastB = B;
+  const set = BEATS[Math.round(beat)].set, B = beat > idx('roll') && beat < idx('parts') ? lerp(BEATS[Math.floor(beat)].B, BEATS[Math.min(N - 1, Math.floor(beat) + 1)].B ?? 4, beat % 1) : lastB, v = dt ? Math.abs(B - lastB) / dt : 0; lastB = B;
   const at = beat > N - 1.35, k = at ? 1 : 0; sound.frame(dt, {field:set === 'field' ? 1 : 0, day:set === 'field' ? 0 : 1 - night, night, rustle:v < 8 ? v * 1.1 : 0, flame:k * Math.max(burn.fk || 0, burn.lit ? burn.auto || 0 : 0), char:burn.mean, draw:burn.lit ? k * burn.pull : 0, lit:burn.lit ? k : 0});
 }
 $('#mark').addEventListener('click', e => { e.preventDefault(); goto('top'); });
 document.addEventListener('input', e => {
   const t = e.target; fill(t);
   if (t.id === 'brandI') named(t.value);
+  else if (t.id === 'peelR') peelK = t.value / 1000;
   else if (t.id === 'sliceR'){ sliceK = t.value / 1000; syncSlice(); }
   else if (t.id === 'burnR'){ burn.ignite = 1; burn.x = Math.max(.08, t.value / 1000 * burnMax()); burn.lastX = Math.min(burn.lastX, burn.x); if (burn.x < burn.ashFrom + .03) burn.ashFrom = Math.max(0, burn.x - .7); if (burn.x - burn.ashFrom > 1.2) burn.ashFrom = burn.x - .9; }
   else if (t.id === 'lenR'){ S.L = +t.value; $('#lenO').textContent = fmtIn(S.L) + ' in'; custom(); save(); fresh(); queueRebuild(); }
@@ -479,6 +524,8 @@ function resize(){
 }
 function paint(dt, time){
   if (Math.abs(beat - idx('sizes')) < 1) rebuildLineup();
+  const ez = STILL ? 1 : 1 - Math.exp(-dt * (reduced ? 40 : 3.6)), pv = cigar.face.pick.value; pcam = pcam ? mixShot(pcam, partShot(), ez) : partShot();
+  if (pickId) pv.x = PRIMINGS.findIndex(p => p.id === pickId); pv.y = lerp(pv.y, pickId ? 1 : 0, ez); airK = lerp(airK, splitCut ? 1 : 0, ez);
   direct(beat, time); scene.updateMatrixWorld(); smokeFrame(dt, time); placeLabels(beat); chrome(beat); listen(dt);
   post.render(scene, camera, cam.d, cam.ap, time);
 }
@@ -495,14 +542,14 @@ function frame(now){
 function still(b = beat, time = 12){ beat = goal = b; const i = Math.round(b); scrollTo(0, spots[i].a + 2); paint(1 / 60, time); }
 async function start(){
   try{ await Promise.all([document.fonts.load('78px "Goblin One"'), document.fonts.load('600 25px "Archivo"')]); }catch(e){}
-  renderTicket(); renderCuts(); renderSmoke(); sizeNote(); leafTextures('wrapper'); rebuild(); syncSlice(); resize(); new ResizeObserver(resize).observe(stage); addEventListener('resize', resize);
+  renderTicket(); renderCuts(); renderSmoke(); sizeNote(); leafTextures('wrapper'); rebuild(); renderAnatomy(); fill($('#peelR')); syncSlice(); resize(); new ResizeObserver(resize).observe(stage); addEventListener('resize', resize);
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   if (STILL){ $('#loading').remove(); still(0); return; }
   // draw each place once behind the loading screen, so nothing compiles mid-scroll
-  for (const b of [1, 6, 9.5, 12, 14.8]){ beat = b; paint(0, 0); await new Promise(r => setTimeout(r)); }
+  for (const b of [1, 6, 9.5, idx('layers'), idx('inside'), idx('split'), idx('sizes'), N - 1.2]){ beat = b; paint(0, 0); await new Promise(r => setTimeout(r)); }
   if (shared){ scrollTo(0, spots[idx('yours')].a + 2); say(`This is ${S.brand}. Change anything to make it your own.`); }
   readScroll(); beat = goal; paint(0, 0); last = performance.now(); requestAnimationFrame(frame); $('#loading').classList.add('done');
 }
-if (DEBUG || STILL) window.__app = {S, burn, sound, toast, firstDraw, touchUp, flameOn, takePoster, lag, orbit, still, light, hold, changed, BEATS, post, get cigar(){ return cigar; }, setSlice(v){ sliceK = v; }, run(n, b = N - 1){ beat = goal = b; scrollTo(0, spots[Math.round(b)].a + 2); for (let i = 0; i < n; i++){ simT += 1 / 40; if (i === n - 1) paint(1 / 40, simT); else { direct(beat, simT); smokeFrame(1 / 40, simT); } } }, info:() => renderer.info.render};
+if (DEBUG || STILL) window.__app = {S, burn, sound, toast, firstDraw, touchUp, flameOn, takePoster, lag, orbit, still, light, hold, changed, BEATS, post, get cigar(){ return cigar; }, setSlice(v){ sliceK = v; }, idx, act(o){ if ('part' in o) part = o.part; if ('pick' in o) pickId = o.pick; if ('split' in o) splitCut = o.split; renderAnatomy(); }, run(n, b = N - 1){ beat = goal = b; scrollTo(0, spots[Math.round(b)].a + 2); for (let i = 0; i < n; i++){ simT += 1 / 40; if (i === n - 1) paint(1 / 40, simT); else { direct(beat, simT); smokeFrame(1 / 40, simT); } } }, info:() => renderer.info.render};
 let simT = 20;
 start().then(() => { document.documentElement.dataset.ready = '1'; });

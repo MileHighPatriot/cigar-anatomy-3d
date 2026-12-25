@@ -34,33 +34,6 @@ const KINDS = {
 const sets = {};
 export function leafTextures(kind){ return sets[kind] ||= bakeSurface(KINDS[kind].n, KINDS[kind].n, leafBody(KINDS[kind]), {bump:KINDS[kind].bump}); }
 
-/* A cut through the bunch: folded sheets of leaf packed with dark air gaps. */
-export function crossSection(bindHex, leafHexes){
-  const cols = Array.from({length:8}, (_, i) => new THREE.Color(leafHexes[i % leafHexes.length])), N = leafHexes.length;
-  const uniforms = {uC:{value:cols}, uB:{value:new THREE.Color(bindHex)}, uN:{value:N}};
-  const body = `uniform vec3 uC[8]; uniform vec3 uB; uniform float uN;
-  vec4 sheet(vec2 uv){ // x: height, y: leaf index, z: lamina, w: radius
-    vec2 q = uv * 2. - 1.; float r = length(q);
-    vec2 d = q + .30 * vec2(fbm(uv, vec2(3.), 3), fbm(uv + .41, vec2(3.), 3)) + .12 * vec2(fbm(uv + .13, vec2(9.), 2), fbm(uv + .77, vec2(9.), 2));
-    d *= mix(1., .9, r);
-    float fold = sin(d.x * 6. + 7. * fbm(uv + .2, vec2(2.), 3)) * 1.5 + sin(d.x * 15. + d.y * 9.) * .5 + 1.6 * fbm(uv + .9, vec2(4.), 3);
-    float ph = (d.y * .5 + .5) * uN * 3.4 + fold, id = floor(ph), f = fract(ph);
-    float open = .16 + .34 * fbm(uv + .5, vec2(5.), 2);
-    float s = smoothstep(0., .22, f) * (1. - smoothstep(1. - open - .24, 1. - open, f));
-    float lam = .5 + .5 * sin(f * 26. + fbm(uv, vec2(24.), 2) * 5.);
-    return vec4(s, id, lam, r); }
-  float height(vec2 uv){ vec4 s = sheet(uv); float ring = smoothstep(.925, .935, s.w); return max(s.x * (.8 + .2 * s.z), ring) * 3. + fbm(uv, vec2(90.), 2) * .5; }
-  vec3 color(vec2 uv){ vec4 s = sheet(uv); float g = fbm(uv, vec2(60.), 3);
-    float k = clamp(floor(s.y / 3.4 + h21(vec2(s.y, 8.)) * 1.6 - .8), 0., uN - 1.); vec3 c = uC[int(k)];
-    c = mix(vec3(dot(c, vec3(.33))), c, .82) * (.86 + .28 * s.z) * (1. + g * 1.1) * (.7 + .6 * h21(vec2(s.y, 3.))) * 1.55;
-    c = mix(c * .16, c, s.x);
-    c = mix(c, uB * (.8 + g * .6), smoothstep(.925, .935, s.w));
-    c *= 1. - .85 * exp(-pow((s.w - .925) / .008, 2.));
-    return c; }
-  float rough(vec2 uv){ return .95; }`;
-  return bakeSurface(1024, 1024, body, {uniforms, bump:2.4, repeat:false});
-}
-
 /* The rolling bench: planks under old green-blue paint, worn through at the edges. */
 let wood;
 export function benchTextures(){

@@ -2,7 +2,8 @@
    wound around the bunch, a wrapper wound the other way, a triple cap and a
    band. Units are inches. The foot is at x = 0 and the head at x = L. */
 import * as THREE from 'three';
-import { leafTextures, crossSection, ashTextures, bandTextures } from './textures.js';
+import { acrossSection, alongSection } from './section.js';
+import { leafTextures, ashTextures, bandTextures } from './textures.js';
 import { PRIMINGS, COUNTRIES } from './data.js';
 
 const TAU = Math.PI * 2;
@@ -148,24 +149,38 @@ function makeLeaf(P, i, N, Rf, seed){
 /* Every cigar material shares this patch. It cuts the cigar where it is
    sliced, clipped at the head, or burned away, and paints the char line. */
 const EDGE = 'float cgEdge(float a){ return dot(uEdge, vec4(cos(a), sin(a), cos(2. * a), sin(2. * a))); }'; // how far one side runs ahead of the other
-function patch(mat, U, {seam = false, burn = true} = {}){
+const NOPEEL = {value:-9};
+const CUTAWAY = `uniform vec2 uHalf; uniform float uPeel, uOver;
+        float cgPeel(float x0, vec3 h){ float a = atan(h.z, h.y); return x0 + .34 * cos(a - 1.0) + .05 * sin(a * 3. + 1.) + .018 * sin(a * 11.); }`;
+/* The same cuts, for the shadow map: what has been taken away casts nothing. */
+function depthFor(U, peel = NOPEEL){
+  const m = new THREE.MeshDepthMaterial({side:THREE.DoubleSide});
+  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, {uClip:U.clip, uHalf:U.half, uPeel:peel, uOver:NOPEEL});
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aHome; varying vec3 vHome;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvHome = aHome;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vHome; uniform vec4 uClip; ${CUTAWAY}`).replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif (vHome.x < uClip.x || vHome.x > uClip.y || uHalf.x * vHome.z > 0. || vHome.x < cgPeel(uPeel, vHome)) discard;'); };
+  m.customProgramCacheKey = () => 'cgdepth'; return m;
+}
+function patch(mat, U, {seam = false, burn = true, peel = NOPEEL, over = NOPEEL} = {}){
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uClip = U.clip; sh.uniforms.uFx = U.fx; sh.uniforms.uEdge = U.edge; sh.uniforms.uHeat = U.heat;
+    sh.uniforms.uClip = U.clip; sh.uniforms.uFx = U.fx; sh.uniforms.uEdge = U.edge; sh.uniforms.uHeat = U.heat; sh.uniforms.uHalf = U.half; sh.uniforms.uPeel = peel; sh.uniforms.uOver = over;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 aHome; varying vec3 vHome;' + (seam ? '\nattribute float aSeam; varying float vSeam;' : ''))
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHome = aHome;' + (seam ? '\nvSeam = aSeam;' : ''));
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vHome; uniform vec4 uClip; uniform vec4 uFx; uniform vec4 uEdge; uniform vec2 uHeat; ${EDGE} ${seam ? 'varying float vSeam;' : ''}
+        varying vec3 vHome; uniform vec4 uClip; uniform vec4 uFx; uniform vec4 uEdge; uniform vec2 uHeat; ${CUTAWAY} ${EDGE} ${seam ? 'varying float vSeam;' : ''}
         float cgHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float cgN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(cgHash(i), cgHash(i + vec2(1, 0)), f.x), mix(cgHash(i + vec2(0, 1)), cgHash(i + 1.), f.x), f.y); }
         float cgWob(){ float a = atan(vHome.z, vHome.y); return uFx.x * (cgEdge(a) + .035 * sin(a * 2. + 1.3) + .016 * sin(a * 5. + .4) + .03 * (cgN(vec2(vHome.y, vHome.z) * 22.) - .5) + .014 * (cgN(vec2(vHome.y, vHome.z) * 70.) - .5)); }`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         float cgD = vHome.x - uClip.x - cgWob();
-        if (cgD < 0. || vHome.x > uClip.y) discard;
+        if (cgD < 0. || vHome.x > uClip.y || uHalf.x * vHome.z > 0.) discard;
+        float cgE = vHome.x - cgPeel(uPeel, vHome); if (cgE < 0.) discard;
         if (uClip.z > 1.5 && uClip.z < 2.5 && abs(vHome.y) < (vHome.x - uClip.w) * .85) discard;
         if (uClip.z > 2.5 && vHome.x > uClip.w && length(vHome.yz) < uFx.w) discard;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
+        diffuseColor.rgb *= 1. + .5 * exp(-cgE / .012) - .3 * exp(-pow((cgE - .03) / .012, 2.)); // the raw edge of a peeled leaf, and its shadow below
+        diffuseColor.rgb *= 1. - .72 * step(-5., uOver) * exp(-max(0., cgPeel(uOver, vHome) - vHome.x) / .06);
         ${seam ? `{ float sv = vSeam, fw = max(fwidth(sv) * 1.2, .0022), lo = .55 / (6.2832 + .55);
           float sh = .75 * exp(-pow((sv - lo) / (fw * 1.3), 2.)) + .30 * exp(-pow((sv - lo - .004) / .012, 2.));
           diffuseColor.rgb *= 1. - .55 * clamp(sh, 0., 1.);
@@ -180,9 +195,34 @@ function patch(mat, U, {seam = false, burn = true} = {}){
   return mat;
 }
 
+/* Cut faces. One kind of filler leaf can be picked out and the rest held back,
+   and on the lengthwise face air can be seen moving through the folds. */
+function facePatch(mat, U, F, {along = false} = {}){
+  mat.userData.rim = {value:99};
+  mat.onBeforeCompile = sh => { Object.assign(sh.uniforms, {uHalf:U.half, uClip:U.clip, uRim:mat.userData.rim, tMask:F.mask, uPick:F.pick, uAir:F.air});
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vL;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvL = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vL; uniform vec2 uHalf; uniform vec4 uClip; uniform float uRim; uniform sampler2D tMask; uniform vec2 uPick; uniform vec3 uAir;
+        float aH(float n){ return fract(sin(n * 91.17) * 43758.5); }`)
+      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
+        ${along ? 'if (vL.x > uClip.y) discard;' : 'if (uHalf.x * vL.z > 0. || length(vL.yz) > uRim) discard;'}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 mk = texture2D(tMask, vMapUv).rgb; float lig = min(mk.r, min(mk.g, mk.b)); vec4 kind = vec4(mk - lig, lig);
+        float mine = uPick.x < .5 ? kind.x : uPick.x < 1.5 ? kind.y : uPick.x < 2.5 ? kind.z : kind.w;
+        { float g = dot(diffuseColor.rgb, vec3(.33)); vec3 back = vec3(g) * vec3(.34, .32, .30), lit = diffuseColor.rgb * 1.55 + vec3(.05, .03, .012); diffuseColor.rgb = mix(diffuseColor.rgb, mix(back, lit, smoothstep(.15, .7, mine)), uPick.y); }`);
+    if (along) sh.fragmentShader = sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        { float gap = 1. - smoothstep(.05, .7, max(mk.r, max(mk.g, mk.b))), v = vMapUv.y, a = 0.;
+          float w = .030 * sin(vL.x * 1.3 + 1.) + .018 * sin(vL.x * 2.9 + 4.) + .008 * sin(vL.x * 6.3);
+          for (int i = 0; i < 2; i++){ float n = i == 0 ? 11. : 17., q = (v + w * (i == 0 ? 1. : -.8)) * n, row = floor(q), s = fract(vL.x * .30 - uAir.y * (.16 + .16 * aH(row + float(i) * 77.)) + aH(row * 1.7 + float(i) * 9.)), y = (fract(q) - .3 - .4 * aH(row * 3.1 + 5.)) / .075; a += pow(smoothstep(.35, .97, s), 2.) * smoothstep(1., .97, s) * exp(-y * y) * clamp(.16 / fwidth(v * n), 0., 1.); }
+          totalEmissiveRadiance += vec3(.66, .84, 1.) * a * (.45 + .55 * gap) * uAir.x * .8 * smoothstep(.46, .43, abs(v - .5)); }`);
+  };
+  mat.customProgramCacheKey = () => 'cgface' + (along ? 'L' : ''); return mat;
+}
+
 /* The cut face of the foot, scorched and then glowing where the flame has been. */
 function footPatch(mat, U){
-  mat.onBeforeCompile = sh => {
+  const face = mat.onBeforeCompile;
+  mat.onBeforeCompile = sh => { face(sh);
     sh.uniforms.uEdge = U.edge; sh.uniforms.uHeat = U.heat; sh.uniforms.uFx = U.fx;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vF;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvF = position;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
@@ -199,15 +239,16 @@ function footPatch(mat, U){
 function leafMaterial(hex, kind, U, o = {}){
   const col = new THREE.Color(hex);
   if (kind === 'wrapper' || kind === 'tooth') { const g = col.r * .3 + col.g * .59 + col.b * .11; col.lerp(new THREE.Color(g * 1.04, g, g * .8), .22).multiplyScalar(1.02); }
+  else { const g = col.r * .3 + col.g * .59 + col.b * .11; col.lerp(new THREE.Color(g * 1.03, g, g * .86), .30).multiplyScalar(.92); }
   const m = new THREE.MeshPhysicalMaterial({
     ...leafTextures(kind), color:col, side:THREE.DoubleSide, roughness:(o.rough ?? .72) / .66, metalness:0,
     normalScale:new THREE.Vector2(o.normal ?? 1, o.normal ?? 1),
     sheen:o.sheen ?? .06, sheenRoughness:.5, sheenColor:col.clone().lerp(new THREE.Color('#f3cf9a'), .25),
     clearcoat:o.coat ?? .05, clearcoatRoughness:.45, specularIntensity:o.spec ?? .8
   });
-  return patch(m, U, {seam:!!o.seam});
+  return patch(m, U, {seam:!!o.seam, peel:o.peel, over:o.over});
 }
-const clipSet = () => ({clip:{value:new THREE.Vector4(-1, 99, 0, 0)}, fx:{value:new THREE.Vector4(0, 0, 0, .1)}, edge:{value:new THREE.Vector4()}, heat:{value:new THREE.Vector2()}});
+const clipSet = () => ({clip:{value:new THREE.Vector4(-1, 99, 0, 0)}, fx:{value:new THREE.Vector4(0, 0, 0, .1)}, edge:{value:new THREE.Vector4()}, heat:{value:new THREE.Vector2()}, half:{value:new THREE.Vector2()}});
 
 export class Cigar {
   /* p: {L, rg, head, wrapper:{hex, rough, tooth}, binderHex, blend:{volado..}, name, country}
@@ -224,39 +265,44 @@ export class Cigar {
     PRIMINGS.forEach(pr => { for (let k = 0; k < (p.blend[pr.id] || 0); k++) order.push(pr); });
     const N = order.length, arranged = new Array(N);
     order.forEach((pr, k) => { arranged[k % 2 ? N - 1 - (k >> 1) : k >> 1] = pr; });
-    const cut = this.sectionTex = p.section || crossSection(p.binderHex, arranged.map(a => a.hex)); this.ownSection = !p.section;
-    const secMat = this.secMat = new THREE.MeshStandardMaterial({...cut, side:THREE.DoubleSide, normalScale:new THREE.Vector2(1.2, 1.2)});
+    const cut = this.sectionTex = p.section || acrossSection(p.binderHex, p.wrapper.hex, arranged); this.ownSection = !p.section; this.arranged = arranged;
+    const F = this.face = {mask:{value:cut.mask}, pick:{value:new THREE.Vector2()}, air:{value:new THREE.Vector3()}};
+    const faceMat = u => facePatch(new THREE.MeshStandardMaterial({...cut.maps, side:THREE.DoubleSide, normalScale:new THREE.Vector2(.9, .9)}), u, F);
+    const peelW = this.peelW = {value:-9}, peelB = this.peelB = {value:-9};
+    const secMat = this.secMat = faceMat(U);
     this.leaves = [];
     if (!lite){
       const Rf = R - WALL * 2 - .004;
       arranged.forEach((pr, i) => {
-        const lf = makeLeaf(P, i, N, Rf, i * 1.7 + 1), mesh = add(new THREE.Mesh(lf.geo, leafMaterial(pr.hex, 'filler', U, {rough:.95, normal:1.2, sheen:0, coat:0, spec:.35})), 'filler');
+        const lf = makeLeaf(P, i, N, Rf, i * 1.7 + 1), mesh = add(new THREE.Mesh(lf.geo, leafMaterial(pr.hex, 'filler', U, {rough:.95, normal:1.2, sheen:0, coat:0, spec:.35, over:peelB})), 'filler');
+        mesh.customDepthMaterial = depthFor(U);
         mesh.userData.priming = pr.id; this.leaves.push({...lf, mesh, pr, i});
       });
       this.binder = makeStrip(P, {rOff:WALL, x1:L - P.tip * .35, turns:turns * .7, dir:-1, NU:130, NV:60, tile:2.6});
-      this.binderMesh = add(new THREE.Mesh(this.binder.geo, leafMaterial(p.binderHex, 'binder', U, {rough:.86, sheen:0, coat:0, seam:true, spec:.5})), 'binder');
+      this.binderMesh = add(new THREE.Mesh(this.binder.geo, leafMaterial(p.binderHex, 'binder', U, {rough:.86, sheen:0, coat:0, seam:true, spec:.5, peel:peelB, over:peelW})), 'binder');
+      this.binderMesh.customDepthMaterial = depthFor(U, peelB);
     }
     const kind = p.wrapper.tooth ? 'tooth' : 'wrapper', coat = clamp((.7 - p.wrapper.rough) * 1.6, .03, .35);
     this.wrap = makeStrip(P, {rOff:0, x1:P.tapered ? L - P.tip * .25 : P.capStart + R * .3, turns, dir:1, NU:lite ? 90 : 170, NV:lite ? 44 : 76, tile:3.1});
-    this.wrapMat = leafMaterial(p.wrapper.hex, kind, U, {rough:p.wrapper.rough, seam:true, coat});
-    this.wrapMesh = add(new THREE.Mesh(this.wrap.geo, this.wrapMat), 'wrapper');
+    this.wrapMat = leafMaterial(p.wrapper.hex, kind, U, {rough:p.wrapper.rough, seam:true, coat, peel:peelW});
+    this.wrapMesh = add(new THREE.Mesh(this.wrap.geo, this.wrapMat), 'wrapper'); this.wrapMesh.customDepthMaterial = depthFor(U, peelW);
     // triple cap: three rounds of leaf, each a hair proud of the last
     this.cap = new THREE.Group(); this.cap.userData.part = 'cap'; this.group.add(this.cap);
     const capMat = leafMaterial(p.wrapper.hex, kind, U, {rough:p.wrapper.rough, coat}), cl = L - P.capStart; capMat.vertexColors = true;
     this.capGeos = [0, .36, .66].map((f, k) => {
       const cg = lathe(x => P.r(x) + WALL + .002 + k * .0035, P.capStart + cl * f, L, 30, 72, {tile:3.1, lumpy:true}), cc = new Float32Array(cg.attributes.position.count * 3).fill(1);
       for (let j = 0; j < 73 * 2; j++){ const v = j < 73 ? .42 : .86; cc[j * 3] = cc[j * 3 + 1] = cc[j * 3 + 2] = v; }
-      cg.setAttribute('color', new THREE.BufferAttribute(cc, 3)); add(new THREE.Mesh(cg, capMat), 'cap', true, this.cap); return cg;
+      cg.setAttribute('color', new THREE.BufferAttribute(cc, 3)); add(new THREE.Mesh(cg, capMat), 'cap', true, this.cap).customDepthMaterial = depthFor(U); return cg;
     });
     // band
     const co = COUNTRIES.find(c => c.id === p.country) || COUNTRIES[2], bt = this.bandTex = bandTextures(p.name, p.country, co.band[0], co.band[1], p.brand, lite ? .5 : 1), bw = clamp(R * 2.35, .74, 1.02);
     this.bandMesh = add(new THREE.Mesh(lathe(x => P.r(x) + WALL + (P.tapered ? .017 : .009), P.bandX - bw / 2, P.bandX + bw / 2, 12, 120, {uAround:true, lumpy:true}),
       patch(new THREE.MeshPhysicalMaterial({...bt, metalness:1, roughness:1, side:THREE.DoubleSide, alphaTest:.5, normalScale:new THREE.Vector2(.9, .9)}), U, {burn:false})), 'band');
-    this.bandMesh.material.userData.shared = true;
+    this.bandMesh.customDepthMaterial = depthFor(U);
     this.bandMesh.geometry.rotateX(Math.PI + .62); this.bandMesh.geometry.attributes.aHome.array.set(this.bandMesh.geometry.attributes.position.array);
     // foot, slice and head-cut faces
     const dg = disc();
-    this.foot = add(new THREE.Mesh(dg, lite ? secMat : footPatch(secMat.clone(), U)), 'foot', false); this.foot.scale.setScalar(P.footR + WALL * .4); this.foot.position.x = .014;
+    this.foot = add(new THREE.Mesh(dg, lite ? secMat : footPatch(faceMat(U), U)), 'foot', false); this.foot.scale.setScalar(P.footR + WALL * .4); this.foot.position.x = -.002;
     this.slice = add(new THREE.Mesh(dg, secMat), 'filler', false); this.slice.visible = false;
     this.headFace = add(new THREE.Mesh(dg, secMat), 'head', false); this.headFace.visible = false;
     if (!lite){
@@ -271,11 +317,18 @@ export class Cigar {
 
       // the pieces that come away: the foot half of a slice, and a clipped cap
       const piece = (geos, matHex, seam) => { const u = clipSet(), g = new THREE.Group(); g.visible = false; this.group.add(g);
-        geos.forEach((geo, i) => add(new THREE.Mesh(geo, leafMaterial(matHex, kind, u, {rough:p.wrapper.rough, seam:seam && !i, coat})), 'wrapper', true, g));
-        const face = add(new THREE.Mesh(dg, secMat), 'filler', false, g); return {g, u, face}; };
+        geos.forEach((geo, i) => add(new THREE.Mesh(geo, leafMaterial(matHex, kind, u, {rough:p.wrapper.rough, seam:seam && !i, coat})), 'wrapper', true, g).customDepthMaterial = depthFor(u));
+        const face = add(new THREE.Mesh(dg, faceMat(u)), 'filler', false, g); return {g, u, face}; };
       this.offFoot = piece([this.wrap.geo], p.wrapper.hex, true);
-      const ff = add(new THREE.Mesh(dg, secMat), 'foot', false, this.offFoot.g); ff.scale.copy(this.foot.scale); ff.position.x = .014;
+      const ff = add(new THREE.Mesh(dg, secMat), 'foot', false, this.offFoot.g); ff.scale.copy(this.foot.scale); ff.position.x = -.002;
       this.offCap = piece(this.capGeos, p.wrapper.hex, false);
+
+      // split end to end: the front half comes away and lies beside the other
+      this.side = new THREE.Group(); const u = clipSet(), g = this.side; u.half.value.x = -1; g.visible = false; this.offHalf = {g, u};
+      [this.wrap.geo, ...this.capGeos].forEach((geo, i) => { const m = add(new THREE.Mesh(geo, leafMaterial(p.wrapper.hex, kind, u, {rough:p.wrapper.rough, seam:!i, coat})), 'wrapper', true, g); m.customDepthMaterial = depthFor(u); });
+      const bm = add(new THREE.Mesh(this.bandMesh.geometry, patch(this.bandMesh.material.clone(), u, {burn:false})), 'band', true, g); bm.customDepthMaterial = depthFor(u);
+      const f2 = add(new THREE.Mesh(dg, faceMat(u)), 'foot', false, g); f2.scale.copy(this.foot.scale); f2.position.x = -.002;
+      this.offHalf.head = add(new THREE.Mesh(dg, faceMat(u)), 'head', false, g);
 
       // ash and the ember under it
       const at = ashTextures(), wob = (x, k) => 1 + .03 * Math.sin(x * 17 + k) + .02 * Math.sin(x * 47 + k * 2);
@@ -327,7 +380,30 @@ export class Cigar {
     if (x == null){ if (!this.burning) this.U.clip.value.x = -1; this.slice.visible = false; if (o) o.g.visible = false; this.foot.visible = !this.burning && this.B > .98; return; }
     this.U.clip.value.x = x; this.slice.visible = true; this.foot.visible = false;
     const s = this.P.r(x) + WALL * .4; this.slice.position.x = x + .002; this.slice.scale.setScalar(s);
-    o.g.visible = true; o.u.clip.value.y = x; o.face.position.x = x - .002; o.face.scale.setScalar(s); o.g.position.set(-gap, 0, gap * .22); o.g.rotation.y = gap * .16;
+    o.g.visible = true; o.u.clip.value.y = x; o.face.position.x = x - .002; o.face.scale.setScalar(s); { // it turns round and settles beside the other half, so the two faces match
+      const a = -Math.PI * gap; o.g.rotation.y = a; o.g.position.set(x - x * Math.cos(a) - Math.sin(Math.PI * gap) * .5, Math.sin(Math.PI * gap) * .35, x * Math.sin(a) - (this.P.R * 2 + .20) * gap); }
+  }
+
+  /* 0: whole. 1: the wrapper and then the binder drawn back from the foot. */
+  setPeel(k){
+    const {L} = this.P; this.peel = k; this.peelW.value = k > .001 ? lerp(-.5, L * .56, smooth(remap(k, 0, .8))) : -9; this.peelB.value = k > .25 ? lerp(-.5, L * .26, smooth(remap(k, .25, 1))) : -9;
+    this.foot.material.userData.rim.value = k > .001 ? .955 : 99;
+  }
+
+  /* 0: whole. 1: split lengthwise and opened like a book. */
+  setHalf(k, air, time){
+    const {P, U} = this, on = k > .001, o = this.offHalf; U.half.value.x = on ? 1 : 0; o.g.visible = on; if (this.long) this.long.visible = this.long2.visible = on;
+    this.roll = 0; if (!on) return;
+    if (!this.long){ // drawn the first time it is needed
+      const s = this.along = alongSection(this.p.binderHex, this.p.wrapper.hex, this.arranged, P.L, P.R), NX = 150, NY = 10, pos = [], uv = [], idx = [];
+      for (let i = 0; i <= NX; i++) for (let j = 0; j <= NY; j++){ const t = i / NX, x = P.L * (1 - Math.pow(1 - t, 1.5)), y = j / NY * 2 - 1; pos.push(x, y * (P.r(x) + WALL * .5), 0); uv.push(x / P.L, y * .5 + .5); if (i < NX && j < NY){ const a = i * (NY + 1) + j; idx.push(a, a + NY + 1, a + 1, a + 1, a + NY + 1, a + NY + 2); } }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+      const F = {...this.face, mask:{value:s.mask}}, make = (u, to) => { const m = new THREE.Mesh(g, facePatch(new THREE.MeshStandardMaterial({...s.maps, side:THREE.DoubleSide, normalScale:new THREE.Vector2(.9, .9)}), u, F, {along:true})); m.receiveShadow = true; to.add(m); return m; };
+      this.long = make(U, this.group); this.long2 = make(o.u, o.g);
+    }
+    const e = smooth(k), gap = P.R * 2 + .36; this.roll = -(Math.PI / 2 - .34) * e; this.face.air.value.set(air, time, 0);
+    o.u.clip.value.y = U.clip.value.y; o.head.visible = this.headFace.visible; o.head.position.copy(this.headFace.position); o.head.scale.copy(this.headFace.scale);
+    o.g.rotation.x = (Math.PI / 2 + .34) * e; o.g.position.set(this.group.position.x, Math.sin(Math.PI * e) * .5, gap * e);
   }
 
   /* off: 0 while the clipped cap is still in place, 1 when it lies on the bench. */
@@ -381,7 +457,8 @@ export class Cigar {
   }
 
   dispose(){
-    this.group.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
-    if (this.ownSection) Object.values(this.sectionTex).forEach(t => t.userData.rt.dispose());
+    if (this.along) this.along.dispose();
+    [this.group, this.side].forEach(g => g && g.traverse(o => { if (o.customDepthMaterial) o.customDepthMaterial.dispose(); if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }));
+    if (this.ownSection) this.sectionTex.dispose();
   }
 }

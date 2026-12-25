@@ -16,7 +16,7 @@ Then go to http://localhost:8080. Opening `index.html` straight from disk will n
 
 - **Leaf**: a field in the mist, and the four leaf positions on the plant.
 - **Roll**: filler, binder, wrapper, cap and band, laid out flat and then rolled as you scroll. Scroll back up to unroll it.
-- **Inside**: cut the cigar anywhere and pull it apart.
+- **Anatomy**: tap any part of the outside to fly to it, peel back the wrapper and binder, cut the cigar across and pick out each kind of filler leaf, then split it end to end and watch air move once the cap is cut.
 - **Sizes**: twelve sizes, to scale. Pick one.
 - **Yours**: fifteen wrappers, any length, ring gauge and head, the filler blend, the binder, and where it is rolled. Put your own name on the band, copy a link that opens the same cigar, or save a poster of it.
 - **Smoke**: cut it, then toast the foot yourself by holding the flame and turning the cigar. Heat it unevenly and it burns crooked until you touch it up. Hold to draw, and tap the ash. Move the pointer through the smoke to stir it.
@@ -31,6 +31,7 @@ Drag anywhere to look around. Your cigar is remembered in the browser.
 | --- | --- |
 | `src/main.js` | The story: beats, camera, light, controls, smoking |
 | `src/cigar.js` | Leaf strips that unroll flat, folded filler, cuts, burn line, ash |
+| `src/section.js` | The cut faces: every filler leaf drawn as one folded ribbon |
 | `src/field.js` | The tobacco plants and the field |
 | `src/set.js` | The bench, the chaveta, the ashtray, the lights across the room |
 | `src/textures.js` | Every surface, drawn on the GPU at load; the band |
