@@ -1,5 +1,6 @@
 /* Every surface in the scene is drawn on the GPU at load. Nothing is downloaded. */
 import * as THREE from 'three';
+import { fitText } from './share.js';
 import { NOISE, bake, bakeSurface } from './gpu.js';
 
 /* Cured leaf. u runs along the strip. Side veins cross it on a slant, a net of
@@ -146,10 +147,12 @@ export function roomLight(renderer, night){
 /* The band: a chromolithograph in miniature. Canvas x runs around the cigar.
    The medallion is taller than the strip, so the paper is die-cut around it. */
 const bands = new Map();
-export function bandTextures(name, country, base, cream){
-  const key = name + '|' + country; if (bands.has(key)) return bands.get(key);
+/* Lets go of bands nothing is wearing any more. */
+export function trimBands(worn){ for (const [k, b] of bands) if (!worn.includes(b)){ b.map.dispose(); b.foil.dispose(); [b.metalnessMap, b.normalMap].forEach(t => t.userData.rt ? t.userData.rt.dispose() : t.dispose()); bands.delete(k); } }
+export function bandTextures(name, country, base, cream, brand = 'Milla Alta', q = 1){
+  const key = [name, country, brand, q].join('|'); if (bands.has(key)) return bands.get(key);
   const W = 2048, H = 640, y0 = 120, y1 = H - 120, cx = W / 2, cy = H / 2, TAU = Math.PI * 2;
-  const mk = () => { const c = document.createElement('canvas'); c.width = W; c.height = H; return c; };
+  const mk = () => { const c = document.createElement('canvas'); c.width = W * q; c.height = H * q; c.getContext('2d').scale(q, q); return c; };
   const col = mk(), foilC = mk();
   const outline = g => { g.beginPath(); g.rect(0, y0, W, y1 - y0); g.ellipse(cx, cy, 300, 312, 0, 0, TAU); };
   const art = (g, F, P, C, K, mask) => { // foil, paper, cream, ink
@@ -175,7 +178,7 @@ export function bandTextures(name, country, base, cream){
     g.fillStyle = F; g.beginPath(); g.arc(cx, cy - 70, 52, Math.PI, 0); g.fill();
     g.fillStyle = P; g.beginPath(); g.moveTo(cx - 280, cy - 60); g.quadraticCurveTo(cx - 130, cy - 118, cx - 20, cy - 66); g.quadraticCurveTo(cx + 120, cy - 128, cx + 280, cy - 58); g.lineTo(cx + 280, cy + 70); g.lineTo(cx - 280, cy + 70); g.fill(); g.restore();
     g.fillStyle = F; g.fillRect(cx - 250, cy + 62, 500, 7);
-    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = mask ? '#fff' : cream; g.font = '78px "Goblin One", Georgia, serif'; g.fillText('Milla Alta', cx, cy + 4, 452);
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = mask ? '#fff' : cream; fitText(g, brand, s => `${s}px "Goblin One", Georgia, serif`, 78, 34, 452); g.fillText(brand, cx, cy + 4, 452);
     g.fillStyle = K; g.font = '700 42px "Archivo", system-ui, sans-serif'; g.fillText(name, cx, cy + 112, 400);
     g.font = '500 32px "Archivo", system-ui, sans-serif'; g.fillText(country, cx, cy + 160, 330);
     g.font = '500 25px "Archivo", system-ui, sans-serif'; g.fillText('Hecho a mano', cx, cy + 202, 250);
@@ -187,7 +190,7 @@ export function bandTextures(name, country, base, cream){
   const mt = new THREE.CanvasTexture(foilC); mt.anisotropy = 8;
   const u = {uniforms:{t:{value:mt}}, repeat:false}, head = `varying vec2 vUv; uniform sampler2D t; ${NOISE}`;
   // foil is raised, so the press marks show in the light
-  const mr = bake(1024, 320, head + 'void main(){ float m = texture2D(t, vUv).r; gl_FragColor = vec4(0., mix(.62, .27, m) + .05 * vn(vUv * 200., vec2(200.)), m, 1.); }', u);
-  const nm = bake(2048, 640, head + 'float H(vec2 p){ return texture2D(t, p).r + .12 * vn(p * vec2(400., 125.), vec2(400., 125.)); } void main(){ vec2 e = vec2(1. / 2048., 1. / 640.); gl_FragColor = vec4(normalize(vec3(H(vUv - vec2(e.x, 0.)) - H(vUv + vec2(e.x, 0.)), H(vUv - vec2(0., e.y)) - H(vUv + vec2(0., e.y)), 1.1)) * .5 + .5, 1.); }', u);
-  const out = {map:ct, metalnessMap:mr, roughnessMap:mr, normalMap:nm}; bands.set(key, out); return out;
+  const mr = bake(1024 * q, 320 * q, head + 'void main(){ float m = texture2D(t, vUv).r; gl_FragColor = vec4(0., mix(.62, .27, m) + .05 * vn(vUv * 200., vec2(200.)), m, 1.); }', u);
+  const nm = bake(2048 * q, 640 * q, head + 'float H(vec2 p){ return texture2D(t, p).r + .12 * vn(p * vec2(400., 125.), vec2(400., 125.)); } void main(){ vec2 e = vec2(1. / 2048., 1. / 640.); gl_FragColor = vec4(normalize(vec3(H(vUv - vec2(e.x, 0.)) - H(vUv + vec2(e.x, 0.)), H(vUv - vec2(0., e.y)) - H(vUv + vec2(0., e.y)), 1.1)) * .5 + .5, 1.); }', u);
+  const out = {map:ct, metalnessMap:mr, roughnessMap:mr, normalMap:nm}; Object.defineProperty(out, 'foil', {value:mt}); bands.set(key, out); return out;
 }

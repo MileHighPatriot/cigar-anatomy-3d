@@ -6,7 +6,9 @@ import { Bench, TRAY } from './set.js';
 import { Fluid } from './fluid.js';
 import { Post } from './post.js';
 import { setBaker, pass } from './gpu.js';
-import { roomLight, gobo, leafTextures } from './textures.js';
+import { roomLight, gobo, leafTextures, trimBands } from './textures.js';
+import { Sound } from './sound.js';
+import { BRAND, NAME_MAX, cleanName, linkFor, fromLink, drawPoster } from './share.js';
 
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t;
@@ -18,9 +20,12 @@ const PR = id => PRIMINGS.find(p => p.id === id);
 
 /* ---------- the cigar you are making ---------- */
 const KEY = 'cigar-anatomy.v3';
-const S = {vitola:'robusto', L:5, rg:50, head:'round', wrapper:'habano', binder:'nicaragua', blend:{volado:1, seco:3, viso:2, ligero:1}, country:'Nicaragua', cut:'straight', tab:'wrapper'};
+const S = {brand:BRAND, vitola:'robusto', L:5, rg:50, head:'round', wrapper:'habano', binder:'nicaragua', blend:{volado:1, seco:3, viso:2, ligero:1}, country:'Nicaragua', cut:'straight', tab:'wrapper'};
 try{ const o = JSON.parse(localStorage.getItem(KEY) || '{}'); Object.assign(S, o, {blend:{...S.blend, ...o.blend}}); }catch(e){}
-const save = () => { try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} };
+// a cigar that came in a link is shown, but yours is only replaced once you change something
+let shared = fromLink(location.search); if (shared) Object.assign(S, shared);
+S.brand = cleanName(S.brand) || BRAND;
+const save = () => { if (shared){ shared = null; try{ history.replaceState(null, '', location.pathname); }catch(e){} } try{ localStorage.setItem(KEY, JSON.stringify(S)); }catch(e){} };
 const wrapper = () => WRAPPERS.find(w => w.id === S.wrapper) || WRAPPERS[6], binder = () => BINDERS.find(b => b.id === S.binder) || BINDERS[1], vitola = () => VITOLAS.find(v => v.id === S.vitola);
 const sizeName = () => vitola()?.name || 'Custom', leafCount = () => PRIMINGS.reduce((n, p) => n + (S.blend[p.id] || 0), 0), smokeMins = () => vitola()?.mins || Math.round(S.L * S.rg * .21);
 
@@ -81,6 +86,7 @@ const dawn = new THREE.DirectionalLight(0xffffff, 0); dawn.castShadow = true; da
 const rim = new THREE.DirectionalLight(0x9db8d8, 0); rim.position.set(-6, 5, -9); scene.add(rim);
 const ember = new THREE.PointLight(0xff5a1a, 0, 7, 1.7); scene.add(ember);
 
+const sound = new Sound(), NOEDGE = [0, 0, 0, 0];
 const field = new Field(), bench = new Bench(), holder = new THREE.Group(), lineup = new THREE.Group();
 scene.add(field.group, bench.group, holder, lineup);
 bench.chaveta.position.set(4.6, 0, -2.6); bench.chaveta.rotation.y = -.7;
@@ -91,16 +97,17 @@ flame.visible = false; scene.add(flame);
 
 /* ---------- build ---------- */
 let cigar = null, lineCigars = [], lineKey = '';
-const params = v => ({L:v ? v.len : S.L, rg:v ? v.rg : S.rg, head:v ? v.head : S.head, wrapper:wrapper(), binderHex:binder().hex, blend:S.blend, name:v ? v.name : sizeName(), country:S.country});
+const params = v => ({L:v ? v.len : S.L, rg:v ? v.rg : S.rg, head:v ? v.head : S.head, wrapper:wrapper(), binderHex:binder().hex, blend:S.blend, brand:S.brand, name:v ? v.name : sizeName(), country:S.country});
 function rebuild(){
   if (cigar){ holder.remove(cigar.group); cigar.dispose(); }
-  cigar = new Cigar(params()); cigar.group.position.x = -S.L / 2; holder.add(cigar.group); cigar.setCut('none'); lastCut = '';
+  cigar = new Cigar(params()); cigar.group.position.x = -S.L / 2; holder.add(cigar.group); cigar.setCut('none'); lastCut = ''; trim();
 }
+const trim = () => trimBands([cigar, ...lineCigars].map(c => c.bandTex));
 const ORDER = [...VITOLAS].sort((a, b) => a.len - b.len || a.rg - b.rg), GAP = 1.2;
 function rebuildLineup(){
-  const k = [S.wrapper, S.binder, S.country, JSON.stringify(S.blend)].join(); if (k === lineKey) return; lineKey = k;
+  const k = [S.brand, S.wrapper, S.binder, S.country, JSON.stringify(S.blend)].join(); if (k === lineKey) return; lineKey = k;
   lineCigars.forEach(c => { lineup.remove(c.group); c.dispose(); });
-  lineCigars = ORDER.map((v, i) => { const c = new Cigar({...params(v), section:cigar.sectionTex}, {lite:true}); c.vitola = v; c.group.rotation.set(0, Math.PI / 2, 0); c.group.position.set((i - (ORDER.length - 1) / 2) * GAP, c.P.R + WALL, 3.3); lineup.add(c.group); return c; });
+  lineCigars = ORDER.map((v, i) => { const c = new Cigar({...params(v), section:cigar.sectionTex}, {lite:true}); c.vitola = v; c.group.rotation.set(0, Math.PI / 2, 0); c.group.position.set((i - (ORDER.length - 1) / 2) * GAP, c.P.R + WALL, 3.3); lineup.add(c.group); return c; }); trim();
 }
 let queued = false;
 function queueRebuild(){ if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; lineKey = ''; rebuild(); if (STILL) still(); }); }
@@ -116,19 +123,22 @@ function goto(id){ const i = idx(id), far = Math.abs(i - goal) > 1.5; scrollTo({
 let jump = 0; // a quick veil when the nav skips ahead
 
 /* ---------- camera and light for a beat ---------- */
-const C = hex => new THREE.Color(hex), mixC = (a, b, t) => a.clone().lerp(b, t), narrow = () => innerWidth <= 820;
+const C = hex => new THREE.Color(hex), mixC = (a, b, t) => a.clone().lerp(b, t), narrow = () => !portrait && innerWidth <= 820;
+let portrait = null; // set while a poster is being taken
+const vw = () => portrait ? portrait.w : innerWidth, vh = () => portrait ? portrait.h : stage.clientHeight;
 const LIGHT = {
   field:{fog:C('#d6cda0').multiplyScalar(.86), near:.72, far:34, lo:C('#dccf9f'), hi:C('#7f9ba0'), sun:C('#ffcf8a'), env:.5, exp:1.05, key:0, dawn:6},
   bench:{fog:C('#8d988a').multiplyScalar(.42), near:1.25, far:26, lo:C('#8d988a').multiplyScalar(.42), hi:C('#aeb3a0').multiplyScalar(.6), sun:C('#ffe2b4'), env:.62, exp:1.2, key:8.2, dawn:0},
   dusk:{fog:C('#1a2229').multiplyScalar(.5), near:1.3, far:36, lo:C('#131a21').multiplyScalar(.35), hi:C('#0a0e14').multiplyScalar(.3), sun:C('#ffc186'), env:.42, exp:1.15, key:4.6, dawn:0}
 };
 const region = b => narrow() ? (b.side === 't' ? {w:1, h:.66, x:.5, y:.60} : b.side === 'y' ? {w:.96, h:.36, x:.5, y:.27} : b.side === 'c' ? {w:1, h:.5, x:.5, y:.56} : {w:.96, h:.48, x:.5, y:.32})
-  : {l:{w:.60, h:.86, x:.675, y:.51}, r:{w:.60, h:.86, x:.325, y:.51}, y:{w:.58, h:.86, x:.31, y:.52}, t:{w:.97, h:.70, x:.5, y:.62}, c:{w:.86, h:.8, x:.57, y:.52}}[b.side];
+  : {l:{w:.60, h:.86, x:.675, y:.51}, r:{w:.60, h:.86, x:.325, y:.51}, y:{w:.58, h:.86, x:.31, y:.52}, t:{w:.97, h:.70, x:.5, y:.62}, c:{w:.86, h:.8, x:.57, y:.52}, p:{w:.9, h:.62, x:.5, y:.52}}[b.side];
 function shot(b){
-  const r = region(b), asp = innerWidth / innerHeight, tan = Math.tan(b.fov * Math.PI / 360), grow = b.set === 'bench' ? S.L / 5 : 1, small = b.id === 'cut' || b.id === 'inside' || b.id === 'smoke' ? 1 : grow;
-  let t = b.t.slice(); if (b.id === 'cut') t[0] = S.L / 2 - .55; if (b.id === 'inside') t[0] = -S.L / 2 + sliceX() * .80; if (b.id === 'finish') t[0] = S.L / 2 - 1.5; if (b.id === 'smoke') t[0] = -S.L / 2 + 1.75;
+  const r = region(b), asp = vw() / (portrait ? vh() : innerHeight), tan = Math.tan(b.fov * Math.PI / 360), grow = b.set === 'bench' ? S.L / 5 : 1, small = b.id === 'cut' || b.id === 'inside' || b.id === 'smoke' ? 1 : grow;
+  let t = b.t.slice(); if (b.id === 'cut') t[0] = S.L / 2 - .55; if (b.id === 'inside') t[0] = -S.L / 2 + sliceX() * .80; if (b.id === 'finish') t[0] = S.L / 2 - 1.5; if (b.id === 'toast') t[0] = -S.L / 2 + .15; if (b.id === 'smoke') t[0] = -S.L / 2 + 1.75;
   return {t, d:Math.max(b.hh * (b.B < 4 ? 1 : 1) / (tan * r.h), b.hw * small / (tan * asp * r.w)), az:b.az, el:b.el, fov:b.fov, x:r.x, y:r.y, ap:b.ap};
 }
+const TOAST = {id:'toast', set:'bench', side:'l', t:[0, 1.95, 0], hw:1.35, hh:1.2, az:-.98, el:.10, fov:20, ap:22, B:4};
 const mixShot = (a, b, t) => ({t:a.t.map((v, i) => lerp(v, b.t[i], t)), d:Math.exp(lerp(Math.log(a.d), Math.log(b.d), t)), az:lerp(a.az, b.az, t), el:lerp(a.el, b.el, t), fov:lerp(a.fov, b.fov, t), x:lerp(a.x, b.x, t), y:lerp(a.y, b.y, t), ap:lerp(a.ap, b.ap, t)});
 let sliceK = .38; const sliceX = () => lerp(.3, cigar.P.bandX - .75, sliceK);
 const orbit = {az:0, el:0, vaz:0, vel:0};
@@ -172,18 +182,21 @@ function direct(b, time){
     cigar.setBuild(B);
     const lit = burn.lit && tray > .98;
     if (lit) cigar.setBurn(burn.x, burn.ashFrom, burn.glow, time); else cigar.setBurn(null);
+    cigar.setEdge(tray > .98 ? burn.edge : NOEDGE); cigar.setHeat(burn.toast && tray > .98 ? burn.mean : 0, burn.held ? 1 : .25, time); cigar.group.rotation.x = tray > .98 ? burn.turn : 0;
     cigar.setSlice(sl > .02 ? sliceX() : null, smooth(.1, 1, sl) * 1.0);
-    const type = cutK > .97 ? S.cut : 'none'; if (type !== lastCut){ if (lastCut !== '' ) cutAt = time; lastCut = type; }
+    const type = cutK > .97 ? S.cut : 'none'; if (type !== lastCut){ if (lastCut !== '' ) cutAt = time; if (lastCut !== '' && type !== 'none' && !STILL) sound.snip(); lastCut = type; }
     cutOff = STILL ? 1 : clamp((time - cutAt) / .8); cigar.setCut(type, cutOff); if (cigar.offCap && tray > .02) cigar.offCap.g.visible = false;
-    holder.position.y = lerp(rest, on, dn) + 1.1 * up * (1 - dn); holder.rotation.z = lerp(0, .0, dn) + .10 * up * (1 - dn);
+    holder.position.y = lerp(rest, on, dn) + 1.1 * up * (1 - dn) + (cur.id === 'smoke' ? .62 * smooth(0, 1, burn.tk) : 0); holder.rotation.z = lerp(0, .0, dn) + .10 * up * (1 - dn);
     bench.tray.visible = tray > .01; bench.tray.position.set(-S.L / 2 - .62, 0, lerp(-9, 0, smooth(.12, .6, tray)));
     holder.updateMatrixWorld(true);
     const u = bench.u, a0 = B > .98 ? Math.max(sl > .02 ? sliceX() : 0, lit ? burn.ashFrom : 0) : 0; u.uA.value.set(a0, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uB.value.set(S.L, 0, 0).applyMatrix4(cigar.group.matrixWorld); u.uR.value = P.R; u.uAO.value = smooth(.3, 1, B) * (1 - smooth(1.0, 1.15, B) * (1 - smooth(2.9, 3, B)) * .0);
     u.uTray.value.set(bench.tray.position.x, bench.tray.position.z, TRAY.r, bench.tray.visible ? 1 : 0);
   } else { bench.tray.visible = false; bench.u.uAO.value = 0; bench.u.uTray.value.w = 0; }
 
+  if (cur.id === 'smoke' && burn.tk > .001) cam = mixShot(cam, shot(TOAST), smooth(0, 1, burn.tk) * (isCut ? 1 : e > .5 || A.id === 'smoke' ? 1 : 0));
+  if (portrait) cam = shot(portrait.shot);
   // place the camera
-  const w = innerWidth, h = stage.clientHeight, el = clamp(cam.el + orbit.el, .035, 1.5), az = cam.az + orbit.az;
+  const w = vw(), h = vh(), el = clamp(cam.el + orbit.el, .035, 1.5), az = cam.az + orbit.az;
   focusV.set(...cam.t); eye.set(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el)).multiplyScalar(cam.d).add(focusV);
   camera.fov = cam.fov; camera.aspect = w / h; camera.position.copy(eye); camera.lookAt(focusV); camera.setViewOffset(w, h, (.5 - cam.x) * w, (.5 - cam.y) * h, w, h); camera.updateMatrixWorld(); sky.position.copy(eye);
   field.u.uSunV.value.copy(dawn.position).sub(dawn.target.position).normalize().transformDirection(camera.matrixWorldInverse);
@@ -247,12 +260,17 @@ const TABS = {
   filler(){ const n = leafCount(); return `<p>${blendNote()}</p>${[...PRIMINGS].reverse().map(p => { const c = S.blend[p.id] || 0; return `<div class="mix"><i style="background:${p.hex}"></i><span><b>${p.name}</b><small>${p.text}</small></span><span class="step"><button type="button" data-blend="${p.id}:-1" aria-label="One less ${p.name} leaf" ${c <= 0 || n <= 3 ? 'disabled' : ''}>−</button><output>${c}</output><button type="button" data-blend="${p.id}:1" aria-label="One more ${p.name} leaf" ${c >= 4 || n >= 8 ? 'disabled' : ''}>+</button></span></div>`; }).join('')}
     <h3>Binder</h3><div class="chips">${BINDERS.map(b => `<button class="chip" type="button" data-binder="${b.id}" aria-pressed="${S.binder === b.id}">${b.name}</button>`).join('')}</div>`; },
   origin(){ const c = COUNTRIES.find(x => x.id === S.country), list = TOP50.filter(t => t[1].includes(S.country)); return `<div class="origins">${COUNTRIES.map(x => `<button type="button" data-country="${x.id}" aria-pressed="${x.id === S.country}"><b>${x.id}</b><small>${x.profile}</small></button>`).join('')}</div>
-    <p style="margin-top:12px">${c.known.replace(/\.$/, '')}.</p><h3>Cigars from ${c.id} to know</h3><ul class="names">${list.map(t => `<li>${t[0]}<span>${t[2]}</span></li>`).join('')}</ul><p class="soft" style="margin-top:12px">From the study guide’s top 50. Every name here belongs to its maker; Milla Alta, on the band, is made up.</p>`; }
+    <p style="margin-top:12px">${c.known.replace(/\.$/, '')}.</p><h3>Cigars from ${c.id} to know</h3><ul class="names">${list.map(t => `<li>${t[0]}<span>${t[2]}</span></li>`).join('')}</ul><p class="soft" style="margin-top:12px">From the study guide’s top 50. Every name here belongs to its maker; Milla Alta, the name your band starts with, is made up.</p>`; },
+  name(){ return `<label class="named" for="brandI"><b>Name on the band</b><input type="text" id="brandI" maxlength="${NAME_MAX}" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
+    <h3>Send it to someone</h3><p class="soft">The link opens this exact cigar, with its name, size, leaf and cut.</p>
+    <div class="linkrow"><input type="text" id="linkI" readonly aria-label="Link to this cigar"><button class="btn" type="button" data-act="copy">Copy link</button></div>
+    <h3>Make a poster</h3><div class="acts"><button class="btn plain" type="button" data-act="poster">Make the poster</button></div><div id="posterBox"></div>`; }
 };
 function renderTicket(){
   const old = $('#ticket .body'), top = old && old.dataset.tab === S.tab ? old.scrollTop : 0; if (!TABS[S.tab]) S.tab = 'wrapper';
   $('#ticket').innerHTML = `<header><h2>Make it yours</h2><p class="soft">${sizeName()}, ${wrapper().name}, ${binder().name} binder, rolled in ${S.country === 'Dominican Republic' ? 'the ' : ''}${S.country}</p></header>
-    <div class="tabs" role="tablist">${[['wrapper', 'Wrapper'], ['size', 'Size'], ['filler', 'Filler'], ['origin', 'Origin']].map(t => `<button type="button" role="tab" data-tab="${t[0]}" aria-selected="${S.tab === t[0]}">${t[1]}</button>`).join('')}</div><div class="body" data-tab="${S.tab}">${TABS[S.tab]()}</div>`;
+    <div class="tabs" role="tablist">${[['wrapper', 'Wrapper'], ['size', 'Size'], ['filler', 'Filler'], ['origin', 'Origin'], ['name', 'Name']].map(t => `<button type="button" role="tab" data-tab="${t[0]}" aria-selected="${S.tab === t[0]}">${t[1]}</button>`).join('')}</div><div class="body" data-tab="${S.tab}">${TABS[S.tab]()}</div>`;
+  if (S.tab === 'name'){ $('#brandI').value = S.brand === BRAND ? '' : S.brand; $('#brandI').placeholder = BRAND; $('#linkI').value = linkFor(S); }
   $('#ticket .body').scrollTop = top; $$('#ticket input[type=range]').forEach(fill);
 }
 function renderCuts(){
@@ -264,47 +282,90 @@ function fill(el){ if (el) el.style.setProperty('--fill', ((el.value - el.min) /
 function syncSlice(){ $('#sliceO').textContent = `${sliceX().toFixed(1)} in from the foot`; fill($('#sliceR')); }
 
 /* ---------- smoking ---------- */
-const burn = {lit:false, ignite:0, x:0, ashFrom:0, glow:0, pull:0, held:false, heldFor:0, heat:0, exhale:0, running:true};
+const SEC = 24, FLAME = 2.75; // the foot is felt in 24 slices; the flame sits below it and a little to the front
+const burn = {toast:false, tk:0, heatAt:new Float32Array(SEC), mean:0, low:0, turn:0, edge:[0, 0, 0, 0], fix:false, lastX:0, lit:false, ignite:0, x:0, ashFrom:0, glow:0, pull:0, held:false, heldFor:0, heat:0, exhale:0, running:true};
 const burnMax = () => cigar.P.bandX - .85;
 const ashBits = []; let uiKey = '';
 function renderSmoke(){
-  const k = burn.lit ? burn.x / burnMax() : 0, third = Math.min(2, Math.floor(k * 3)), done = burn.lit && k >= .999, m = !burn.lit ? 'unlit' : burn.ignite < 1 ? 'toast' : done ? 'done' : 'lit' + third, key = m + S.vitola + S.L + S.rg;
+  const k = burn.lit ? burn.x / burnMax() : 0, third = Math.min(2, Math.floor(k * 3)), done = burn.lit && k >= .999, m = burn.toast ? 'ritual' : !burn.lit ? 'unlit' : burn.ignite < 1 ? 'toast' : done ? 'done' : 'lit' + third, key = m + S.vitola + S.L + S.rg;
   if (key !== uiKey){ uiKey = key; const ui = $('#smokeUI');
-    ui.innerHTML = !burn.lit ? `<h2>Light it slowly</h2><p>Hold the foot an inch from the flame and rotate it to toast the edge evenly. Then draw gently while still rotating until the foot glows evenly.</p><p class="soft">Yours should last about ${smokeMins()} minutes.</p><div class="acts"><button class="btn" type="button" data-act="light">Light it</button></div>`
-      : done ? `<h2>Down to the band</h2><p>Let it go out on its own in the ashtray.</p><div class="acts"><button class="btn" type="button" data-act="fresh">Smoke another</button><button class="btn plain" type="button" data-goto="yours">Change the cigar</button></div>`
+    ui.innerHTML = burn.toast ? `<h2>Toast the foot</h2><p id="tip" aria-live="polite"></p>
+        <div class="toast"><button type="button" class="dial" id="dial" aria-label="The foot of the cigar. Hold Space for the flame and use the left and right arrow keys to turn it.">${dialSvg()}</button><p class="soft">Press and hold for the flame. Keep holding and drag round to turn the cigar.</p></div>
+        <div class="acts"><button class="btn" type="button" data-act="first" id="first">Take the first draw</button></div>`
+      : !burn.lit ? `<h2>Light it slowly</h2><p>Hold the foot an inch from the flame and rotate it to toast the edge evenly. Then draw gently while still rotating until the foot glows evenly.</p><p class="soft">Yours should last about ${smokeMins()} minutes.</p><div class="acts"><button class="btn" type="button" data-act="toast">Pick up the lighter</button><button class="btn plain" type="button" data-act="light">Light it for me</button></div>`
+      : done ? `<h2>Down to the band</h2><p>Let it go out on its own in the ashtray.</p><div class="acts"><button class="btn" type="button" data-act="fresh">Smoke another</button><button class="btn plain" type="button" data-goto="yours">Change the cigar</button><button class="btn plain" type="button" data-act="share">Share it</button></div>`
       : `<h2>${m === 'toast' ? 'Toasting the foot' : THIRDS[third].name}</h2><div class="now"><p>${m === 'toast' ? 'Even heat, all the way round.' : THIRDS[third].text}</p><p class="soft" id="tip"></p></div>
-        <div class="acts"><button class="btn draw" type="button" id="draw"><span>Hold to draw</span></button><button class="btn plain" type="button" data-act="tap" id="tap">Tap the ash</button></div>
+        <div class="acts"><button class="btn draw" type="button" id="draw"><span>Hold to draw</span></button><button class="btn plain" type="button" data-act="tap" id="tap">Tap the ash</button><button class="btn plain fix" type="button" id="fix" hidden>Hold to touch up</button></div>
         <div class="pace" id="pace"><span>Heat</span><i></i></div><div class="slide"><label for="burnR">Skip ahead <output id="burnO"></output></label><input type="range" id="burnR" min="0" max="1000" value="0"></div>`;
     ui.innerHTML += `<details><summary>Smoking it well</summary><ul>${SMOKE_FACTS.map(f => `<li>${f}</li>`).join('')}</ul></details>`; }
   if (burn.lit && !done){
-    const len = burn.x - burn.ashFrom, hot = burn.heat > .72, tip = hot ? 'Too fast. Puffing faster makes it hot and bitter.' : len > .95 ? 'About an inch of ash. Time to tap it off.' : burn.x > .5 && len > .5 ? SMOKE_FACTS[3] : SMOKE_FACTS[0];
-    const t = $('#tip'); if (t.textContent !== tip) t.textContent = tip; $('#pace').style.setProperty('--heat', clamp(burn.heat) * 100 + '%'); $('#draw').style.setProperty('--pull', burn.pull.toFixed(3)); $('#tap').disabled = len < .15;
+    const len = burn.x - burn.ashFrom, hot = burn.heat > .72, off = lag(), tip = burn.fix ? 'Holding the flame to the long side until it catches up.' : off > .16 ? 'It is canoeing: one side is burning faster. Touch up the long side with the flame.' : hot ? 'Too fast. Puffing faster makes it hot and bitter.' : len > .95 ? 'About an inch of ash. Time to tap it off.' : burn.x > .5 && len > .5 ? SMOKE_FACTS[3] : SMOKE_FACTS[0];
+    const t = $('#tip'); if (t.textContent !== tip) t.textContent = tip; $('#pace').style.setProperty('--heat', clamp(burn.heat) * 100 + '%'); $('#draw').style.setProperty('--pull', burn.pull.toFixed(3)); $('#tap').disabled = len < .15; $('#fix').hidden = !(burn.fix || off > .12);
     const r = $('#burnR'); if (document.activeElement !== r || burn.held) r.value = k * 1000; fill(r); $('#burnO').textContent = `${Math.round(k * smokeMins())} of about ${smokeMins()} min`;
   }
 }
-function light(){ Object.assign(burn, {lit:true, ignite:0, x:.02, ashFrom:0, glow:0, pull:0, held:false, heat:.1, exhale:0}); renderSmoke(); }
-function fresh(){ burn.lit = false; fluid.clear(); renderSmoke(); }
+/* ---------- lighting it yourself ---------- */
+const wedge = i => { const a = (i - .5) / SEC * Math.PI * 2, b = (i + .5) / SEC * Math.PI * 2, p = (t, r) => `${(Math.sin(t) * r).toFixed(2)} ${(-Math.cos(t) * r).toFixed(2)}`; return `<path d="M${p(a, 25)}L${p(a, 46)}A46 46 0 0 1 ${p(b, 46)}L${p(b, 25)}A25 25 0 0 0 ${p(a, 25)}Z"/>`; };
+const dialSvg = () => `<svg viewBox="-62 -56 124 136" aria-hidden="true"><g class="foot"><circle r="50"/><g class="ring">${Array.from({length:SEC}, (_, i) => wedge(i)).join('')}</g><path class="tick" d="M0 -23L6 -13H-6Z"/></g><path class="fl" d="M0 -26C10 -10 13 0 13 9A13 13 0 0 1 -13 9C-13 0 -8 -8 0 -26Z" transform="translate(${(Math.sin(FLAME) * 57).toFixed(1)} ${(-Math.cos(FLAME) * 57 + 10).toFixed(1)}) scale(.8)"/></svg>`;
+const heatHex = h => { const a = C('#8a5a34'), b = C('#17100c'), c = C('#ff6a24'); return '#' + (h < .55 ? a.lerp(b, h / .55) : b.lerp(c, clamp((h - .55) / .45))).getHexString(); };
+// the unevenness round the rim, kept as two waves so the burn line stays smooth
+function waves(scale){ const e = [0, 0, 0, 0]; burn.heatAt.forEach((h, i) => { const a = i / SEC * Math.PI * 2; [Math.cos(a), Math.sin(a), Math.cos(2 * a), Math.sin(2 * a)].forEach((w, k) => { e[k] += Math.min(h, 1.1) * w * 2 / SEC * scale; }); }); return e; }
+const edgeAt = a => burn.edge[0] * Math.cos(a) + burn.edge[1] * Math.sin(a) + burn.edge[2] * Math.cos(2 * a) + burn.edge[3] * Math.sin(2 * a);
+function longSide(){ let low = 9, at = 0; for (let i = 0; i < 48; i++){ const a = i / 48 * Math.PI * 2, v = edgeAt(a); if (v < low){ low = v; at = a; } } return {low, at}; }
+const lag = () => { let lo = 9, hi = -9; for (let i = 0; i < 24; i++){ const v = edgeAt(i / 24 * Math.PI * 2); lo = Math.min(lo, v); hi = Math.max(hi, v); } return hi - lo; };
+function toast(){ fresh(); Object.assign(burn, {toast:true, turn:0, held:false}); burn.heatAt.fill(0); renderSmoke(); $('#dial')?.focus({preventScroll:true}); }
+function heatFoot(dt){
+  const h = burn.heatAt; if (burn.held) for (let i = 0; i < SEC; i++){ let d = i / SEC * Math.PI * 2 + burn.turn - FLAME; d = Math.atan2(Math.sin(d), Math.cos(d)); h[i] = Math.min(1.35, h[i] + dt * .85 * Math.exp(-d * d / .55)); }
+  burn.mean = h.reduce((a, b) => a + Math.min(b, 1.1), 0) / SEC; burn.low = Math.min(...h); burn.edge = waves(1);
+  const tip = burn.mean < .02 ? 'Hold the foot just above the flame and turn it, so the whole rim heats evenly.' : burn.low > .8 ? 'Even all the way round. Take the first draw.' : burn.mean < .5 ? 'It is starting to catch. Keep turning.' : burn.low < .35 ? 'One side is still cold. Turn that side to the flame, or it will burn crooked.' : 'Nearly there. Even up the last dark patches.';
+  if ($('#tip').textContent !== tip) $('#tip').textContent = tip; $('#first').disabled = burn.mean < .5;
+  $('.dial .foot').setAttribute('transform', `rotate(${(burn.turn * 180 / Math.PI).toFixed(1)})`); $('.dial').classList.toggle('lit', burn.held); $$('.dial .ring path').forEach((p, i) => { const c = heatHex(h[i]); if (p.dataset.c !== c){ p.dataset.c = c; p.style.fill = c; } });
+}
+function firstDraw(){
+  if (!burn.toast || burn.mean < .5) return; const e = waves(.20);
+  Object.assign(burn, {toast:false, lit:true, ignite:1, x:.09, lastX:.09, ashFrom:0, glow:.5, pull:.8, held:false, heat:.1, heldFor:0, edge:e, base:e, puff:.9, exhale:1.3}); sound.exhale(1); renderSmoke(); $('#draw')?.focus({preventScroll:true});
+}
+/* An uneven light gets worse as it burns; a small one sorts itself out. */
+function canoe(dt){
+  const dx = Math.max(0, burn.x - burn.lastX); burn.lastX = burn.x; const b = burn.base || NOEDGE, amp = Math.hypot(...b); let k = 1;
+  if (dx) k = amp > .035 ? Math.min(Math.exp(dx * .75), Math.max(1, .30 / amp)) : Math.exp(-dx * 2);
+  if (burn.fix) k *= Math.exp(-dt * 1.1);
+  burn.base = b.map(v => v * k); const s = Math.min(1, burn.x * .8 / Math.max(amp * k, 1e-4)); burn.edge = burn.base.map(v => v * s);
+  // turn the long side to face the reader and the flame, and settle again afterwards
+  const near = (a, to) => a + Math.atan2(Math.sin(to - a), Math.cos(to - a)); if (burn.fix) burn.turn = lerp(burn.turn, near(burn.turn, 1.15 - longSide().at), 1 - Math.exp(-dt * 4)); else burn.turn = lerp(burn.turn, near(burn.turn, 0), 1 - Math.exp(-dt * 1.2));
+}
+function light(){ Object.assign(burn, {toast:false, edge:NOEDGE, base:NOEDGE, turn:0, lastX:.02, fix:false, lit:true, ignite:0, x:.02, ashFrom:0, glow:0, pull:0, held:false, heat:.1, exhale:0}); sound.lighter(); renderSmoke(); }
+function fresh(){ Object.assign(burn, {lit:false, toast:false, held:false, fix:false, edge:NOEDGE, base:NOEDGE, turn:0, mean:0}); fluid.clear(); renderSmoke(); }
 function dropAsh(){
-  const len = burn.x - burn.ashFrom; if (!burn.lit || len < .15) return;
+  const len = burn.x - burn.ashFrom; if (!burn.lit || len < .15) return; sound.tap();
   const m = new THREE.Mesh(cigar.ash.geometry, cigar.ashMat.clone()); m.material.onBeforeCompile = () => {}; m.material.emissive.set(0); m.material.transparent = true;
   cigar.ash.updateWorldMatrix(true, false); cigar.ash.matrixWorld.decompose(m.position, m.quaternion, m.scale); m.castShadow = true; scene.add(m); ashBits.push({m, vy:0, wz:.6 + Math.random(), life:0, r:cigar.P.R}); burn.ashFrom = burn.x - .04;
   while (ashBits.length > 4){ const o = ashBits.shift(); scene.remove(o.m); o.m.material.dispose(); }
 }
-let acc = 0; const uvp = new THREE.Vector3();
+function putFlame(p, k, time, s = 1){ flame.visible = true; flame.position.copy(p); flame.scale.set(1.25 * s, 1.35 * s * (1 + .05 * Math.sin(time * 17)), 1); ember.color.set('#ff9a4a'); flame.quaternion.copy(camera.quaternion); flame.material.uniforms.k.value = k; flame.material.uniforms.t.value = time; ember.intensity += k * 9 * s * s; }
+const uvp = new THREE.Vector3();
 const toUV = v => { uvp.copy(v).project(camera); return [uvp.x * .5 + .5, uvp.y * .5 + .5]; };
 function smokeFrame(dt, time){
-  const f = post.final.uniforms, here = beat > N - 1.35 && burn.lit; ember.intensity = 0; flame.visible = false;
+  burn.tk = clamp(burn.tk + (burn.toast ? dt / .9 : -dt / .9));
+  const f = post.final.uniforms, at = beat > N - 1.35, here = at && burn.lit; ember.intensity = 0; ember.color.set('#ff5a1a'); flame.visible = false;
   ashBits.forEach(b => { b.m.visible = beat > N - 1.35; if (b.rest) return; b.vy -= 22 * dt; b.m.position.y += b.vy * dt; b.m.rotation.z += b.wz * dt; const fl = .30 + b.r * .85; if (b.m.position.y < fl){ b.m.position.y = fl; b.rest = true; } });
+  if (burn.toast && at){
+    heatFoot(dt); cigar.point('foot', V); const R = cigar.P.R; ember.position.copy(V).add(V2.set(-.5, -.1, .5)); ember.intensity = burn.mean * 1.2;
+    burn.fk = clamp((burn.fk || 0) + (burn.held ? dt / .15 : -dt / .12)); if (burn.fk > 0) putFlame(V2.set(V.x - .06, V.y - R - .30, V.z + R * .38), burn.fk, time, .62);
+    f.uSmoke.value = Math.min(1, f.uSmoke.value + dt * 2); const [x, y] = toUV(V), sc = 10 / cam.d; f.uEmber.value.set(x, y); f.uEmberC.value.set(1, .3, .06).multiplyScalar(burn.mean * .3);
+    fluid.ink(x, y + .02, dt * burn.mean * (burn.held ? 16 : 6), .00004 * sc); fluid.push(x, y + .02, Math.sin(time * 1.1) * 1.4, 240 * dt, .0005 * sc); fluid.step(Math.min(dt, 1 / 40), time); f.tS.value = fluid.texture; return;
+  }
   if (!here){ f.uSmoke.value = Math.max(0, f.uSmoke.value - dt * 2); if (!burn.lit) return; }
   if (here){
     const max = burnMax(), lit = beat > N - 1.02;
     if (burn.ignite < 1) { burn.ignite = Math.min(1, burn.ignite + dt / 3.4); burn.x = .02 + .06 * burn.ignite; }
     else if (burn.x < max) burn.x = Math.min(max, burn.x + dt * max / 150 * (1 + burn.pull * 7));
     burn.pull = clamp(burn.pull + (burn.held ? dt / 1.6 : -dt / .7)); burn.heat = clamp(burn.heat + (burn.held ? dt * .20 : -dt * .055), 0, 1.15); if (burn.held) burn.heldFor += dt;
-    if (burn.x - burn.ashFrom > 1.25) dropAsh();
+    canoe(dt); if (burn.x - burn.ashFrom > 1.25) dropAsh();
     burn.glow = clamp(.24 * smooth(.3, 1, burn.ignite) + .03 * Math.sin(time * 2.3) + burn.pull * .8);
     cigar.point('burn', V); ember.position.copy(V).add(V2.set(0, .5, 1.1)); ember.intensity = burn.glow * 2.2;
-    if (burn.ignite < 1){ const k = smooth(0, .12, burn.ignite) * (1 - smooth(.82, 1, burn.ignite)); flame.visible = true; flame.position.copy(V).add(V2.set(-.34, -.42, .12)); flame.scale.set(1.25, 1.35 * (1 + .05 * Math.sin(time * 17)), 1); flame.quaternion.copy(camera.quaternion); flame.material.uniforms.k.value = k; flame.material.uniforms.t.value = time; ember.intensity += k * 9; }
+    burn.fk = clamp((burn.fk || 0) + (burn.fix ? dt / .15 : -dt / .12)); if (burn.fk > 0 && burn.ignite >= 1) putFlame(V2.set(V.x + .02, V.y - .06, V.z + cigar.P.R + .14), burn.fk * .9, time, .62);
+    if (burn.ignite < 1){ const k = smooth(0, .12, burn.ignite) * (1 - smooth(.82, 1, burn.ignite)); putFlame(V2.set(V.x - .34, V.y - .42, V.z + .12), k, time); burn.auto = k; } else burn.auto = 0;
     f.uSmoke.value = Math.min(1, f.uSmoke.value + dt * 2); f.uEmberC.value.set(1, .30, .06).multiplyScalar(burn.glow * .9);
     // smoke leaves the hot edge in thin sheets
     const scale = 10 / cam.d, [ux, uy] = toUV(V); f.uEmber.value.set(ux, uy); const live = lit ? 1 : 0;
@@ -313,22 +374,32 @@ function smokeFrame(dt, time){
     fluid.step(Math.min(dt, 1 / 40), time); f.tS.value = fluid.texture; renderSmoke();
   }
 }
-function hold(on){ if (!burn.lit || burn.ignite < 1) return; if (on && !burn.held){ burn.held = true; burn.heldFor = 0; } else if (!on && burn.held){ burn.held = false; if (burn.heldFor > .25){ burn.puff = clamp(burn.heldFor / 1.4, .35, 1); burn.exhale = 1.1; } } }
+function hold(on){ if (!burn.lit || burn.ignite < 1) return; if (on && !burn.held){ burn.held = true; burn.heldFor = 0; } else if (!on && burn.held){ burn.held = false; if (burn.heldFor > .25){ burn.puff = clamp(burn.heldFor / 1.4, .35, 1); burn.exhale = 1.1; sound.exhale(burn.puff); } } }
+function flameOn(on){ if (!burn.toast) return; if (on && !burn.held) sound.lighter(); burn.held = on; }
+function touchUp(on){ on = on && burn.lit; if (on && !burn.fix) sound.lighter(); burn.fix = on; }
 
 /* ---------- pointer ---------- */
 const drag = {on:false}, mouse = {x:0, y:0};
-canvas.addEventListener('pointerdown', e => { if (e.button) return; drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.touch = e.pointerType === 'touch'; canvas.setPointerCapture(e.pointerId); canvas.classList.add('dragging'); });
+canvas.addEventListener('pointerdown', e => { if (e.button) return; drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.touch = e.pointerType === 'touch'; if (burn.toast && beat > N - 1.1) flameOn(true); canvas.setPointerCapture(e.pointerId); canvas.classList.add('dragging'); });
 addEventListener('pointermove', e => {
   if (beat > N - 1.3 && burn.lit && fluid.V){ const dx = e.clientX - mouse.x, dy = e.clientY - mouse.y; if (Math.abs(dx) + Math.abs(dy) < 200) fluid.push(e.clientX / innerWidth, 1 - e.clientY / stage.clientHeight, clamp(dx * 1.6, -70, 70), clamp(-dy * 1.6, -70, 70), .0016); }
-  mouse.x = e.clientX; mouse.y = e.clientY; if (!drag.on) return;
+  mouse.x = e.clientX; mouse.y = e.clientY; if (dial.on){ const a = dialAngle(e), d = a - dial.a; burn.turn += Math.atan2(Math.sin(d), Math.cos(d)); dial.a = a; return; } if (!drag.on) return;
+  if (burn.toast && beat > N - 1.1){ burn.turn += (e.clientX - drag.x + e.clientY - drag.y) * .016; drag.x = e.clientX; drag.y = e.clientY; return; }
   orbit.az -= (e.clientX - drag.x) * .0055; if (!drag.touch) orbit.el += (e.clientY - drag.y) * .004; orbit.el = clamp(orbit.el, -.5, .9); drag.x = e.clientX; drag.y = e.clientY;
 });
-const drop = () => { drag.on = false; canvas.classList.remove('dragging'); hold(false); };
+const drop = () => { drag.on = false; canvas.classList.remove('dragging'); dial.on = false; flameOn(false); touchUp(false); hold(false); };
+const dial = {on:false, a:0}, dialAngle = e => { const r = $('#dial').getBoundingClientRect(); return Math.atan2(e.clientX - r.left - r.width / 2, -(e.clientY - r.top - r.height * 56 / 136)); };
 addEventListener('pointerup', drop); addEventListener('pointercancel', drop); addEventListener('blur', drop);
-document.addEventListener('pointerdown', e => { if (e.target.closest('#draw')) hold(true); });
+document.addEventListener('pointerdown', e => { if (e.button) return; if (e.target.closest('#draw')) hold(true); else if (e.target.closest('#fix')) touchUp(true); else if (e.target.closest('#dial')){ dial.on = true; dial.a = dialAngle(e); flameOn(true); } });
 document.addEventListener('keydown', e => { if (e.target.id === 'draw' && (e.key === ' ' || e.key === 'Enter')){ e.preventDefault(); if (!e.repeat) hold(true); } });
-document.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') hold(false); });
-document.addEventListener('contextmenu', e => { if (e.target.closest('#draw')) e.preventDefault(); });
+document.addEventListener('keydown', e => {
+  const press = e.key === ' ' || e.key === 'Enter', id = e.target.id;
+  if (id === 'dial'){ if (press){ e.preventDefault(); flameOn(true); } const d = {ArrowRight:1, ArrowLeft:-1}[e.key]; if (d){ e.preventDefault(); burn.turn += d * .2; } }
+  else if (id === 'fix' && press){ e.preventDefault(); touchUp(true); }
+  else if (id === 'brandI' && e.key === 'Enter') e.target.blur();
+});
+document.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter'){ hold(false); flameOn(false); touchUp(false); } });
+document.addEventListener('contextmenu', e => { if (e.target.closest('#draw, #dial, #fix')) e.preventDefault(); });
 
 /* ---------- choices ---------- */
 function changed(){ save(); fresh(); queueRebuild(); renderTicket(); renderCuts(); syncSlice(); sizeNote(); }
@@ -343,15 +414,50 @@ document.addEventListener('click', e => {
   if (d.tab){ S.tab = d.tab; save(); return refocus(renderTicket, `[data-tab="${d.tab}"]`); }
   if (d.blend){ const [id, by] = d.blend.split(':'); S.blend[id] = clamp((S.blend[id] || 0) + +by, 0, 4); return refocus(changed, `[data-blend="${d.blend}"]`); }
   if (d.cut){ S.cut = d.cut; save(); return refocus(renderCuts, `[data-cut="${d.cut}"]`); }
-  if (d.act === 'light') light(); else if (d.act === 'tap') dropAsh(); else if (d.act === 'fresh') fresh();
+  if (d.act === 'light') light(); else if (d.act === 'toast') toast(); else if (d.act === 'first') firstDraw(); else if (d.act === 'share'){ S.tab = 'name'; renderTicket(); goto('yours'); } else if (d.act === 'copy') copyLink(); else if (d.act === 'poster') makePoster(); else if (d.act === 'savePoster') savePoster(); else if (d.act === 'sound') setSound(!sound.on); else if (d.act === 'tap') dropAsh(); else if (d.act === 'fresh') fresh();
 });
 const refocus = (fn, sel) => { fn(); $(sel)?.focus({preventScroll:true}); };
 function custom(){ S.vitola = (VITOLAS.find(v => v.len === S.L && v.rg === S.rg && v.head === S.head) || {}).id || null; }
+
+/* ---------- name it, send it, print it ---------- */
+let sayT = 0, nameT = 0, posterBlob = null;
+function say(msg){ const n = $('#notice'); n.textContent = msg; n.hidden = false; clearTimeout(sayT); sayT = setTimeout(() => { n.hidden = true; }, 5200); }
+function named(raw){ S.brand = cleanName(raw) || BRAND; save(); $('#linkI').value = linkFor(S); clearTimeout(nameT); nameT = setTimeout(queueRebuild, 350); }
+async function copyLink(){ const i = $('#linkI'); try{ await navigator.clipboard.writeText(i.value); say('Link copied'); }catch(e){ i.focus(); i.select(); say('Could not copy it for you. The link is selected, so copy it from there.'); } }
+function takePoster(){
+  clearTimeout(nameT); rebuild(); const W = 1080, H = 1350, keepB = beat, keep = {az:orbit.az, el:orbit.el}, sh = post.final.uniforms.uSmoke.value;
+  orbit.az = orbit.el = 0; portrait = {w:W, h:H, shot:{id:'poster', set:'bench', side:'p', t:[.05, .2, 0], hw:2.35, hh:2.1, az:.86, el:.74, fov:20, ap:15, B:4}};
+  try{ beat = idx('yours'); post.final.uniforms.uSmoke.value = 0; jump = 0; renderer.setPixelRatio(1); renderer.setSize(W, H, false); post.size(W, H); direct(beat, 12); scene.updateMatrixWorld(); direct(beat, 12); post.render(scene, camera, cam.d, cam.ap, 12);
+    return drawPoster(canvas, {brand:S.brand, lines:[`${sizeName()}, ${fmtIn(S.L)} × ${S.rg}`, `${wrapper().name} wrapper, ${binder().name} binder`, PRIMINGS.filter(p => S.blend[p.id]).map(p => `${S.blend[p.id]} ${p.name.toLowerCase()}`).join(', '), `Rolled in ${S.country === 'Dominican Republic' ? 'the ' : ''}${S.country}`]});
+  } finally { portrait = null; beat = keepB; Object.assign(orbit, keep); post.final.uniforms.uSmoke.value = sh; resize(); paint(0, performance.now() / 1000); }
+}
+async function makePoster(){
+  const box = $('#posterBox'), c = takePoster(); posterBlob = await new Promise(r => c.toBlob(r, 'image/png')); if (!posterBlob) return say('The poster could not be made. Try again.');
+  const img = new Image(); img.alt = `Poster of ${S.brand}`; img.src = c.toDataURL('image/jpeg', .9); const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.dataset.act = 'savePoster'; b.textContent = 'Save the poster';
+  box.replaceChildren(img, b); await img.decode().catch(() => {}); box.scrollIntoView({block:'nearest'}); b.focus({preventScroll:true});
+}
+async function savePoster(){
+  if (!posterBlob) return; const filename = `${S.brand.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').toLowerCase() || 'cigar'}-poster.png`;
+  if (window.claude?.use){ // inside a Claude artifact, saving goes through the viewer
+    const d = await window.claude.use('downloads'); if (!d) return say('Saving is off in this view. Press and hold the picture, or right-click it, to keep it.');
+    try{ await d.save({filename, data:posterBlob}); }catch(e){ say('The poster was not saved.'); } return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(posterBlob); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+/* ---------- sound ---------- */
+async function setSound(on){ try{ await sound.set(on); }catch(e){ sound.on = false; say('This browser could not start the sound.'); } const b = $('#sound'); b.setAttribute('aria-pressed', sound.on); b.querySelector('span').textContent = sound.on ? 'Sound on' : 'Sound off'; }
+document.addEventListener('visibilitychange', () => { if (sound.ctx && sound.on) document.hidden ? sound.ctx.suspend() : sound.ctx.resume(); });
+let lastB = 4;
+function listen(dt){
+  const set = BEATS[Math.round(beat)].set, B = beat > idx('roll') && beat < idx('inside') ? lerp(BEATS[Math.floor(beat)].B, BEATS[Math.min(N - 1, Math.floor(beat) + 1)].B ?? 4, beat % 1) : lastB, v = dt ? Math.abs(B - lastB) / dt : 0; lastB = B;
+  const at = beat > N - 1.35, k = at ? 1 : 0; sound.frame(dt, {field:set === 'field' ? 1 : 0, day:set === 'field' ? 0 : 1 - night, night, rustle:v < 8 ? v * 1.1 : 0, flame:k * Math.max(burn.fk || 0, burn.lit ? burn.auto || 0 : 0), char:burn.mean, draw:burn.lit ? k * burn.pull : 0, lit:burn.lit ? k : 0});
+}
 $('#mark').addEventListener('click', e => { e.preventDefault(); goto('top'); });
 document.addEventListener('input', e => {
   const t = e.target; fill(t);
-  if (t.id === 'sliceR'){ sliceK = t.value / 1000; syncSlice(); }
-  else if (t.id === 'burnR'){ burn.ignite = 1; burn.x = Math.max(.08, t.value / 1000 * burnMax()); if (burn.x < burn.ashFrom + .03) burn.ashFrom = Math.max(0, burn.x - .7); if (burn.x - burn.ashFrom > 1.2) burn.ashFrom = burn.x - .9; }
+  if (t.id === 'brandI') named(t.value);
+  else if (t.id === 'sliceR'){ sliceK = t.value / 1000; syncSlice(); }
+  else if (t.id === 'burnR'){ burn.ignite = 1; burn.x = Math.max(.08, t.value / 1000 * burnMax()); burn.lastX = Math.min(burn.lastX, burn.x); if (burn.x < burn.ashFrom + .03) burn.ashFrom = Math.max(0, burn.x - .7); if (burn.x - burn.ashFrom > 1.2) burn.ashFrom = burn.x - .9; }
   else if (t.id === 'lenR'){ S.L = +t.value; $('#lenO').textContent = fmtIn(S.L) + ' in'; custom(); save(); fresh(); queueRebuild(); }
   else if (t.id === 'rgR'){ S.rg = +t.value; $('#rgO').textContent = S.rg; custom(); save(); fresh(); queueRebuild(); }
 });
@@ -373,7 +479,7 @@ function resize(){
 }
 function paint(dt, time){
   if (Math.abs(beat - idx('sizes')) < 1) rebuildLineup();
-  direct(beat, time); scene.updateMatrixWorld(); smokeFrame(dt, time); placeLabels(beat); chrome(beat);
+  direct(beat, time); scene.updateMatrixWorld(); smokeFrame(dt, time); placeLabels(beat); chrome(beat); listen(dt);
   post.render(scene, camera, cam.d, cam.ap, time);
 }
 let last = 0, slow = 0, frames = 0;
@@ -394,8 +500,9 @@ async function start(){
   if (STILL){ $('#loading').remove(); still(0); return; }
   // draw each place once behind the loading screen, so nothing compiles mid-scroll
   for (const b of [1, 6, 9.5, 12, 14.8]){ beat = b; paint(0, 0); await new Promise(r => setTimeout(r)); }
+  if (shared){ scrollTo(0, spots[idx('yours')].a + 2); say(`This is ${S.brand}. Change anything to make it your own.`); }
   readScroll(); beat = goal; paint(0, 0); last = performance.now(); requestAnimationFrame(frame); $('#loading').classList.add('done');
 }
-if (DEBUG || STILL) window.__app = {S, burn, orbit, still, light, hold, changed, BEATS, post, get cigar(){ return cigar; }, setSlice(v){ sliceK = v; }, run(n, b = N - 1){ beat = goal = b; scrollTo(0, spots[Math.round(b)].a + 2); for (let i = 0; i < n; i++){ simT += 1 / 40; if (i === n - 1) paint(1 / 40, simT); else { direct(beat, simT); smokeFrame(1 / 40, simT); } } }, info:() => renderer.info.render};
+if (DEBUG || STILL) window.__app = {S, burn, sound, toast, firstDraw, touchUp, flameOn, takePoster, lag, orbit, still, light, hold, changed, BEATS, post, get cigar(){ return cigar; }, setSlice(v){ sliceK = v; }, run(n, b = N - 1){ beat = goal = b; scrollTo(0, spots[Math.round(b)].a + 2); for (let i = 0; i < n; i++){ simT += 1 / 40; if (i === n - 1) paint(1 / 40, simT); else { direct(beat, simT); smokeFrame(1 / 40, simT); } } }, info:() => renderer.info.render};
 let simT = 20;
 start().then(() => { document.documentElement.dataset.ready = '1'; });

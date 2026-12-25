@@ -147,18 +147,19 @@ function makeLeaf(P, i, N, Rf, seed){
 
 /* Every cigar material shares this patch. It cuts the cigar where it is
    sliced, clipped at the head, or burned away, and paints the char line. */
+const EDGE = 'float cgEdge(float a){ return dot(uEdge, vec4(cos(a), sin(a), cos(2. * a), sin(2. * a))); }'; // how far one side runs ahead of the other
 function patch(mat, U, {seam = false, burn = true} = {}){
   mat.onBeforeCompile = sh => {
-    sh.uniforms.uClip = U.clip; sh.uniforms.uFx = U.fx;
+    sh.uniforms.uClip = U.clip; sh.uniforms.uFx = U.fx; sh.uniforms.uEdge = U.edge; sh.uniforms.uHeat = U.heat;
     sh.vertexShader = sh.vertexShader
       .replace('#include <common>', '#include <common>\nattribute vec3 aHome; varying vec3 vHome;' + (seam ? '\nattribute float aSeam; varying float vSeam;' : ''))
       .replace('#include <begin_vertex>', '#include <begin_vertex>\nvHome = aHome;' + (seam ? '\nvSeam = aSeam;' : ''));
     sh.fragmentShader = sh.fragmentShader
       .replace('#include <common>', `#include <common>
-        varying vec3 vHome; uniform vec4 uClip; uniform vec4 uFx; ${seam ? 'varying float vSeam;' : ''}
+        varying vec3 vHome; uniform vec4 uClip; uniform vec4 uFx; uniform vec4 uEdge; uniform vec2 uHeat; ${EDGE} ${seam ? 'varying float vSeam;' : ''}
         float cgHash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float cgN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(cgHash(i), cgHash(i + vec2(1, 0)), f.x), mix(cgHash(i + vec2(0, 1)), cgHash(i + 1.), f.x), f.y); }
-        float cgWob(){ float a = atan(vHome.z, vHome.y); return uFx.x * (.035 * sin(a * 2. + 1.3) + .016 * sin(a * 5. + .4) + .03 * (cgN(vec2(vHome.y, vHome.z) * 22.) - .5) + .014 * (cgN(vec2(vHome.y, vHome.z) * 70.) - .5)); }`)
+        float cgWob(){ float a = atan(vHome.z, vHome.y); return uFx.x * (cgEdge(a) + .035 * sin(a * 2. + 1.3) + .016 * sin(a * 5. + .4) + .03 * (cgN(vec2(vHome.y, vHome.z) * 22.) - .5) + .014 * (cgN(vec2(vHome.y, vHome.z) * 70.) - .5)); }`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
         float cgD = vHome.x - uClip.x - cgWob();
         if (cgD < 0. || vHome.x > uClip.y) discard;
@@ -169,13 +170,30 @@ function patch(mat, U, {seam = false, burn = true} = {}){
           float sh = .75 * exp(-pow((sv - lo) / (fw * 1.3), 2.)) + .30 * exp(-pow((sv - lo - .004) / .012, 2.));
           diffuseColor.rgb *= 1. - .55 * clamp(sh, 0., 1.);
           diffuseColor.rgb *= 1. + .22 * exp(-pow((1. - sv) / .008, 2.)); }` : ''}
-        ${burn ? `if (uFx.x > .5){ float ch = smoothstep(.20, .0, cgD), to = smoothstep(.55, .1, cgD); diffuseColor.rgb *= mix(vec3(1.), vec3(.62, .52, .45), to); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.008, .007, .006), smoothstep(.15, .8, ch)); }` : ''}`)
+        ${burn ? `if (uFx.x > .5){ float ch = smoothstep(.20, .0, cgD), to = smoothstep(.55, .1, cgD); diffuseColor.rgb *= mix(vec3(1.), vec3(.62, .52, .45), to); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.008, .007, .006), smoothstep(.15, .8, ch)); }
+        if (uHeat.x > .001){ float k = max(0., uHeat.x + cgEdge(atan(vHome.z, vHome.y))); float r = .05 + .17 * k; diffuseColor.rgb *= mix(vec3(1.), vec3(.05, .04, .035), smoothstep(r, r * .25, vHome.x + .03 * (cgN(vHome.yz * 30.) - .5)) * smoothstep(.05, .75, k)); }` : ''}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         ${burn ? `if (uFx.x > .5){ float fl = .25 + 1.1 * cgN(vec2(atan(vHome.z, vHome.y) * 9., uFx.z * 1.3)) * cgN(vec2(atan(vHome.z, vHome.y) * 31., uFx.z * .6 + 4.));
           totalEmissiveRadiance += vec3(1., .16, .015) * exp(-cgD / .016) * uFx.y * fl * 15.; }` : ''}`);
   };
   mat.customProgramCacheKey = () => 'cg' + (seam ? 's' : '') + (burn ? 'b' : '');
   return mat;
+}
+
+/* The cut face of the foot, scorched and then glowing where the flame has been. */
+function footPatch(mat, U){
+  mat.onBeforeCompile = sh => {
+    sh.uniforms.uEdge = U.edge; sh.uniforms.uHeat = U.heat; sh.uniforms.uFx = U.fx;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vF;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvF = position;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vF; uniform vec4 uEdge; uniform vec2 uHeat; uniform vec4 uFx; ${EDGE}
+        float fH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float fN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(fH(i), fH(i + vec2(1, 0)), f.x), mix(fH(i + vec2(0, 1)), fH(i + 1.), f.x), f.y); }
+        float fK(){ float r = length(vF.yz); return max(0., uHeat.x + cgEdge(atan(vF.z, vF.y)) * smoothstep(.0, .5, r)) * mix(.62, 1.1, r) + (fN(vF.yz * 9.) - .5) * .25 * step(.001, uHeat.x); }`)
+      .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb *= mix(vec3(1.), vec3(.03, .027, .025), smoothstep(.04, .5, fK()));')
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n{ float k = fK(), n = fN(vF.yz * 14. + uFx.z * .25) * .6 + fN(vF.yz * 33. - uFx.z * .3) * .5; totalEmissiveRadiance += vec3(1., .17, .015) * smoothstep(.5, 1.2, k) * smoothstep(.52, 1., n) * (1.6 + 3. * uHeat.y); }');
+  };
+  mat.customProgramCacheKey = () => 'cgfoot'; return mat;
 }
 
 function leafMaterial(hex, kind, U, o = {}){
@@ -189,7 +207,7 @@ function leafMaterial(hex, kind, U, o = {}){
   });
   return patch(m, U, {seam:!!o.seam});
 }
-const clipSet = () => ({clip:{value:new THREE.Vector4(-1, 99, 0, 0)}, fx:{value:new THREE.Vector4(0, 0, 0, .1)}});
+const clipSet = () => ({clip:{value:new THREE.Vector4(-1, 99, 0, 0)}, fx:{value:new THREE.Vector4(0, 0, 0, .1)}, edge:{value:new THREE.Vector4()}, heat:{value:new THREE.Vector2()}});
 
 export class Cigar {
   /* p: {L, rg, head, wrapper:{hex, rough, tooth}, binderHex, blend:{volado..}, name, country}
@@ -231,14 +249,14 @@ export class Cigar {
       cg.setAttribute('color', new THREE.BufferAttribute(cc, 3)); add(new THREE.Mesh(cg, capMat), 'cap', true, this.cap); return cg;
     });
     // band
-    const co = COUNTRIES.find(c => c.id === p.country) || COUNTRIES[2], bt = bandTextures(p.name, p.country, co.band[0], co.band[1]), bw = clamp(R * 2.35, .74, 1.02);
+    const co = COUNTRIES.find(c => c.id === p.country) || COUNTRIES[2], bt = this.bandTex = bandTextures(p.name, p.country, co.band[0], co.band[1], p.brand, lite ? .5 : 1), bw = clamp(R * 2.35, .74, 1.02);
     this.bandMesh = add(new THREE.Mesh(lathe(x => P.r(x) + WALL + (P.tapered ? .017 : .009), P.bandX - bw / 2, P.bandX + bw / 2, 12, 120, {uAround:true, lumpy:true}),
       patch(new THREE.MeshPhysicalMaterial({...bt, metalness:1, roughness:1, side:THREE.DoubleSide, alphaTest:.5, normalScale:new THREE.Vector2(.9, .9)}), U, {burn:false})), 'band');
     this.bandMesh.material.userData.shared = true;
     this.bandMesh.geometry.rotateX(Math.PI + .62); this.bandMesh.geometry.attributes.aHome.array.set(this.bandMesh.geometry.attributes.position.array);
     // foot, slice and head-cut faces
     const dg = disc();
-    this.foot = add(new THREE.Mesh(dg, secMat), 'foot', false); this.foot.scale.setScalar(P.footR + WALL * .4); this.foot.position.x = .014;
+    this.foot = add(new THREE.Mesh(dg, lite ? secMat : footPatch(secMat.clone(), U)), 'foot', false); this.foot.scale.setScalar(P.footR + WALL * .4); this.foot.position.x = .014;
     this.slice = add(new THREE.Mesh(dg, secMat), 'filler', false); this.slice.visible = false;
     this.headFace = add(new THREE.Mesh(dg, secMat), 'head', false); this.headFace.visible = false;
     if (!lite){
@@ -263,17 +281,17 @@ export class Cigar {
       const at = ashTextures(), wob = (x, k) => 1 + .03 * Math.sin(x * 17 + k) + .02 * Math.sin(x * 47 + k * 2);
       this.uAsh = {value:new THREE.Vector3(1, 0, 0)};
       const ashMat = this.ashMat = new THREE.MeshStandardMaterial({...at, color:0xf0eeea, roughness:1, emissive:0xff4a0a, emissiveIntensity:0, normalScale:new THREE.Vector2(.8, .8)});
-      ashMat.onBeforeCompile = sh => { sh.uniforms.uAsh = this.uAsh;
-        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vA; uniform vec3 uAsh;\nfloat aH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); } float aN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(aH(i), aH(i + vec2(1, 0)), f.x), mix(aH(i + vec2(0, 1)), aH(i + 1.), f.x), f.y); }')
-          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvA = position; { float an = atan(position.z, position.y), n = aN(vec2(cos(an) * 3. + 7., sin(an) * 3. + position.x * uAsh.x * 7.)) + .5 * aN(vec2(cos(an) * 8., sin(an) * 8. + position.x * uAsh.x * 19.)); transformed.yz *= 1. + (n - .75) * .055; transformed.x += (1. - position.x) * (n - .75) * .12 / max(uAsh.x, .1); }');
+      ashMat.onBeforeCompile = sh => { sh.uniforms.uAsh = this.uAsh; sh.uniforms.uEdge = U.edge;
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vA; uniform vec3 uAsh; uniform vec4 uEdge; ' + EDGE + '\nfloat aH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5); } float aN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(aH(i), aH(i + vec2(1, 0)), f.x), mix(aH(i + vec2(0, 1)), aH(i + 1.), f.x), f.y); }')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvA = position; { float an = atan(position.z, position.y), n = aN(vec2(cos(an) * 3. + 7., sin(an) * 3. + position.x * uAsh.x * 7.)) + .5 * aN(vec2(cos(an) * 8., sin(an) * 8. + position.x * uAsh.x * 19.)); transformed.yz *= 1. + (n - .75) * .055; transformed.x += (1. - position.x) * (n - .75) * .12 / max(uAsh.x, .1); transformed.x = max(transformed.x + position.x * cgEdge(an) / max(uAsh.x, .05), min(transformed.x, 0.)); }');
         sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vA; uniform vec3 uAsh;')
           .replace('#include <color_fragment>', '#include <color_fragment>\n{ float d = (1. - vA.x) * uAsh.x; diffuseColor.rgb *= mix(.12, 1., smoothstep(.0, .13, d)); }')
           .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance = vec3(1., .17, .015) * exp(-(1. - vA.x) * uAsh.x / .03) * uAsh.y * 9. * diffuseColor.r;'); };
       this.ash = add(new THREE.Mesh(lathe(x => (x < .001 ? 0 : 1) * Math.min(1, Math.pow(x / .16 + .08, .45)) * wob(x, 1), 0, 1, 90, 72, {uAround:true}), ashMat), 'ash');
       this.ash.visible = false; this.ash.receiveShadow = false; // its broken edge is made in the shader, which the shadow map never sees
       this.ember = add(new THREE.Mesh(lathe(x => .12 + .86 * Math.pow(x, .55), 0, 1, 24, 64), new THREE.ShaderMaterial({
-        uniforms:{uFx:U.fx},
-        vertexShader:'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+        uniforms:{uFx:U.fx, uEdge:U.edge, uLen:this.uLen = {value:1}},
+        vertexShader:'varying vec3 vP; uniform vec4 uEdge; uniform float uLen; ' + EDGE + ' void main(){ vP = position; vec3 p = position; p.x += cgEdge(atan(p.z, p.y)) * smoothstep(0., .6, length(p.yz)) / uLen; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.); }',
         fragmentShader:`varying vec3 vP; uniform vec4 uFx;
           float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
           float n(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + 1.), f.x), f.y); }
@@ -335,12 +353,16 @@ export class Cigar {
   setBurn(x, ashFrom, glow, time){
     const {U, P} = this; this.burning = x != null;
     if (x == null){ U.fx.value.x = 0; if (this.sliceX == null) U.clip.value.x = -1; this.ash.visible = this.ember.visible = false; this.foot.visible = this.B > .98 && this.sliceX == null; return; }
-    U.fx.value.x = 1; U.fx.value.y = glow; U.fx.value.z = time; U.clip.value.x = x; this.foot.visible = false;
+    U.fx.value.x = 1; U.fx.value.y = glow; U.fx.value.z = time; U.clip.value.x = x; this.foot.visible = false; U.heat.value.set(0, 0);
     const rb = P.r(Math.max(x, .02)), len = x - ashFrom;
-    const el = Math.min(.24, x * 1.1); this.ember.visible = true; this.ember.position.x = x - el * .78; this.ember.scale.set(el, rb, rb);
+    const el = Math.min(.24, x * 1.1); this.ember.visible = true; this.ember.position.x = x - el * .78; this.ember.scale.set(el, rb, rb); this.uLen.value = el;
     this.ash.visible = len > .03;
     if (this.ash.visible){ this.ash.position.x = ashFrom; this.ash.scale.set(len + .03, rb * .985, rb * .985); this.uAsh.value.set(len, glow, 0); }
   }
+
+  /* Before it is lit: mean heat round the foot, and how uneven it is. */
+  setHeat(mean, glow, time){ this.U.heat.value.set(mean, glow); this.U.fx.value.z = time; }
+  setEdge(e){ this.U.edge.value.set(...e); }
 
   /* World-space anchor points for labels. */
   point(name, out){
